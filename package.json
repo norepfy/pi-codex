@@ -1,6 +1,6 @@
 {
 	"name": "pi-buff-codex",
-	"version": "0.2.11",
+	"version": "0.2.12",
 	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
 	"license": "SEE LICENSE IN LICENSE",
