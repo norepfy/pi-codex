@@ -32,7 +32,7 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 |---|---|
 | `/codex` | Force-refresh limits, API benefit expiry, and linked balance (when enabled) |
 | `/codex credits` | View balance, manage Chrome connection, cancel a check, or import a table |
-| `/codex fast` | Choose Standard (default), Fast or Ultrafast. Your choice persists and updates open sessions sharing the same Pi settings. |
+| `/codex fast` | Choose Standard, Fast or Ultrafast. The menu starts on your saved speed (initially Standard). Changes persist and sync across sessions sharing the same Pi settings. |
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
 
 **Before redeeming or changing speed:**

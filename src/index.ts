@@ -527,7 +527,9 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 				const model = ctx.model;
-				const options = speeds.map(s => s === "Standard" || serviceTier(s, model) ? s : `${s} (unavailable)`);
+				// Pi selects the first item. Keep the saved speed even during a temporary fallback.
+				const options = [speed, ...speeds.filter(s => s !== speed)]
+					.map(s => s === "Standard" || serviceTier(s, model) ? s : `${s} (unavailable)`);
 				const active = serviceTier(speed, model) ? speed : "Standard";
 				const status = active === speed ? active : `${active} (saved: ${speed})`;
 				const choice = await ctx.ui.select(`Codex speed · ${model?.id ?? "no model"} · current: ${status}`, options);
@@ -537,7 +539,7 @@ export default function (pi: ExtensionAPI) {
 					notify("This speed is unavailable for the selected model. No changes made.", "info");
 					return;
 				}
-				if (next === speed) return;
+				if (next === options[0] || next === speed) return;
 				if (next !== "Standard") {
 					const answer = await ctx.ui.select(
 						`Enable ${next} in all open and future sessions? It may cost more and requires plan access. Unsupported models use Standard.`,
@@ -575,8 +577,8 @@ export default function (pi: ExtensionAPI) {
 				action = connection.id
 					? await ctx.ui.select(title, ["Check balance", "Disconnect Chrome"])
 					: await ctx.ui.select(title + " · Connect: recurring read-only checks of the linked org in a background tab",
-						["Connect Chrome", "Import table"]);
-				if (closed || !action) return;
+						["Cancel", "Connect Chrome", "Import table"]);
+				if (closed || !action || action === "Cancel") return;
 			} else if (command && command !== "reset") {
 				notify("Use /codex credits, /codex fast or /codex reset.", "info");
 				return;

@@ -32,7 +32,7 @@ pi install npm:pi-buff-codex
 |---|---|
 | `/codex` | 强制刷新套餐额度、API 权益期限及关联组织余额（启用后） |
 | `/codex credits` | 查看余额、管理 Chrome 连接、取消查询或导入表格 |
-| `/codex fast` | 选择 Standard（默认）、Fast 或 Ultrafast，同一配置目录下的会话实时同步，重启后保留 |
+| `/codex fast` | 选择 Standard、Fast 或 Ultrafast。默认选中已保存的档位（初始为 Standard），同一配置目录下的会话实时同步，重启后保留 |
 | `/codex reset` | 列出可用重置卡（最快过期的在前）并兑换一张 |
 
 **兑换或开启快速模式前请注意：**
