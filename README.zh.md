@@ -41,7 +41,9 @@ pi install npm:pi-buff-codex
 
 ## API Credits（可选）
 
-自动刷新余额需要 [pi-browse](https://github.com/norepfy/pi-browse) ≥ 0.2.6。在 Chrome 登录 OpenAI Platform 后，选择 `/codex credits` → `Connect Chrome`。未连接时隐藏余额。
+套餐额度、重置卡、速度设置和手动导入（`Import table`）均可独立使用。自动查余额需在同一 Pi 会话中启用一个兼容的读取扩展，例如最新版 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 并选中关联组织后，选择 `/codex credits` → `Connect Chrome`，即可授权在非活动标签页中定期只读查询当前账号与组织的余额。选择 `Disconnect Chrome` 可在所有会话撤权。
+
+Codex 每次查询前通过 `pi.events`（`openai:platform-grants:v1`）发现读取能力，事件只广播回调。关联组织和渲染后的表格通过私下调用传递，由 Codex 核对组织并解析美元金额。没有或有多个提供方时不会请求浏览器。请只启用一个可信读取扩展并执行 `/reload`；仅在磁盘上安装不会生效。
 
 当 Chrome 确认本期赠送额度已用完且组织余额为零时，额度栏会隐藏余额并暂停自动查询，进入新权益周期后恢复（Codex 重置不会触发查余额）。充值后可运行 `/codex` 或 `/codex credits` → `Check balance` 立即查询。
 

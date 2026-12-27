@@ -1,8 +1,8 @@
+import type { EventBus } from "@earendil-works/pi-coding-agent";
 import { readFile, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { type ApiBenefit, type ApiCredits, parseGrants, readCredits, verifiedSpent } from "./credits.ts";
-import { accountKey, agentDir, codexDir, writePrivate } from "./shared.ts";
+import { accountKey, codexDir, writePrivate } from "./shared.ts";
 
 const marker = () => join(codexDir(), "credits-connection");
 export const creditIdentity = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org]));
@@ -13,64 +13,70 @@ export async function creditConnection() {
 }
 
 export function browserWarning(error: unknown) {
-	const message = error instanceof Error ? error.message : "";
-	if (message.startsWith("Chrome not connected") || message.startsWith("Chrome disconnected"))
-		return "Chrome disconnected. Run /setup-browse.";
-	if (message.startsWith("Multiple pi-browse profiles")) return "Enable Pi Browse in only one Chrome profile.";
-	switch (message) {
-		case "Browser client unavailable": return "Pi Browse client unavailable. Install or update pi-browse and run /reload.";
-		case "Unknown browse operation.": return "Update Pi Browse and reload its Chrome extension.";
-		case "Platform sign-in required": return "Sign in to OpenAI Platform in Chrome.";
-		case "Platform organization mismatch": return "Select the linked organization in OpenAI Platform.";
-		case "Unverified Platform table": return "Could not verify the Platform credit grants table.";
+	switch (error instanceof Error && "code" in error && error.code) {
+		case "unavailable": return "Enable one Platform grants reader (such as an up-to-date Pi Browse) and run /reload.";
+		case "offline": return "Chrome disconnected. Check your browser connection.";
+		case "profiles": return "Enable the browser extension in only one Chrome profile.";
+		case "sign-in": return "Sign in to OpenAI Platform in Chrome.";
+		case "organization": return "Select the linked organization in OpenAI Platform.";
+		case "unverified": return "Could not verify the Platform credit grants table.";
 		default: return "Could not verify Platform. Check your sign-in and billing access.";
 	}
 }
 
-// The native bridge returns only the rendered USD table. It checks the
-// selected organization and manages the lifetime of its own inactive tab.
-async function observe(benefit: ApiBenefit, signal: AbortSignal, browseEntry?: string) {
-	signal.throwIfAborted();
-	// Follow the tool Pi already loaded, never probe a working tree for executable code.
-	const root = browseEntry && isAbsolute(browseEntry)
-		? dirname(dirname(browseEntry)) : join(agentDir(), "git/github.com/norepfy/pi-browse");
-	const client = pathToFileURL(join(root, "native/client.mjs"));
-	const { request } = await import(client.href).catch(() => { throw Error("Browser client unavailable"); });
-	if (typeof request !== "function") throw Error("Browser client unavailable");
-	const text = await request({ session: "pi-codex", op: "platformCredits", org: benefit.org }, signal, false);
-	signal.throwIfAborted();
-	const checkedAt = Date.now();
-	const grants = typeof text === "string" && parseGrants(text, benefit, checkedAt);
-	if (!grants) throw Error("Unverified Platform table");
-	return { checkedAt, grants };
+type Access = { events: EventBus; signal: AbortSignal; current: () => Promise<boolean> };
+type Reader = (org: string, signal: AbortSignal) => Promise<{org: string; table: string}>;
+
+// Pi dispatches synchronously. Only broadcast a collector, never the request or result.
+function discover(events: EventBus): Reader {
+	let collecting = true;
+	const offers: Reader[] = [];
+	events.emit("openai:platform-grants:v1", (read: Reader) => {
+		if (collecting) offers.push(read);
+	});
+	collecting = false;
+	if (offers.length !== 1 || typeof offers[0] !== "function")
+		throw Object.assign(Error(), {code:"unavailable"});
+	return offers[0];
 }
 
-let initial: { id: string; period: number; snapshot: NonNullable<ApiCredits["snapshot"]> } | undefined;
+async function observe({events, signal, current}: Access, benefit: ApiBenefit): Promise<ApiCredits> {
+	if (!await current()) throw Error("Login changed");
+	signal.throwIfAborted();
+	const read = discover(events);
+	signal.throwIfAborted();
+	const result = await read(benefit.org, signal);
+	if (!await current()) throw Error("Login changed");
+	signal.throwIfAborted();
+	if (result?.org !== benefit.org) throw Object.assign(Error(), {code:"organization"});
+	const checkedAt = Date.now();
+	const grants = typeof result.table === "string" && parseGrants(result.table, benefit, checkedAt);
+	if (!grants) throw Object.assign(Error(), {code:"unverified"});
+	return { ...benefit, snapshot: { checkedAt, grants }, verified: true };
+}
 
-export async function connectCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, browseEntry?: string) {
-	const id = creditIdentity(account, benefit);
-	const snapshot = await observe(benefit, signal, browseEntry);
-	await writePrivate(marker(), "browse:" + id);
-	initial = { id, period: benefit.expiresAt, snapshot };
+export async function connectCredits(access: Access, account: string, benefit: ApiBenefit) {
+	// Another session may have connected since this menu opened.
+	if (await creditConnection()) throw Error("Connection changed");
+	const credits = await observe(access, benefit);
+	access.signal.throwIfAborted();
+	await writePrivate(marker(), "browse:" + creditIdentity(account, benefit));
+	return credits;
 }
 
 export async function disconnectCredits() {
-	initial = undefined;
 	await rm(marker(), { force: true });
 }
 
-export async function refreshCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, previous?: ApiCredits, browseEntry?: string): Promise<ApiCredits> {
+export async function refreshCredits(access: Access, account: string, benefit: ApiBenefit, previous?: ApiCredits): Promise<ApiCredits> {
 	const id = await creditConnection();
 	if (!id || id !== creditIdentity(account, benefit) || benefit.expiresAt <= Date.now()) return readCredits(account, benefit);
 	// Only automatic checks pass a previous reading from the same account's shared snapshot.
 	if (previous?.org === benefit.org && previous.expiresAt === benefit.expiresAt
 		&& previous.periodCents === benefit.periodCents && verifiedSpent(previous)) return previous;
 	try {
-		const first = initial;
-		initial = undefined;
-		const snapshot = first?.id === id && first.period === benefit.expiresAt && Date.now() - first.snapshot.checkedAt < 30_000
-			? first.snapshot : await observe(benefit, signal, browseEntry);
-		if (id === await creditConnection()) return { ...benefit, snapshot, verified: true };
+		const credits = await observe(access, benefit);
+		if (id === await creditConnection()) return credits;
 	} catch { /* No verified reading: hide the balance and never renew an old timestamp. */ }
 	return { ...benefit, stale: true };
 }

@@ -164,7 +164,7 @@ function soonestFirst(credits: ResetCredit[]): ResetCredit[] {
 }
 
 export default function (pi: ExtensionAPI) {
-	const browseEntry = () => pi.getAllTools?.().find(tool => tool.name === "browse")?.sourceInfo?.path;
+	const lifetime = new AbortController();
 	// Each replacement gets a fresh extension instance; pending requests can outlive this one.
 	let closed = false;
 	const settings = speedSettings();
@@ -260,11 +260,13 @@ export default function (pi: ExtensionAPI) {
 		}, { placement: "belowEditor" });
 	};
 
+	type Refresh = "turn" | "timer" | "manual" | "mutation" | "reset" | "connect";
 	const fetchView = async (
 		auth: CodexAuth,
-		checkBalance: boolean,
+		trigger: Refresh,
 		previous: QuotaView = {},
 		recheckAuth: () => Promise<CodexAuth>,
+		check = lifetime.signal,
 	) => {
 		// The first attempt, one credential retry, benefit lookup and Chrome share one budget.
 		const deadline = AbortSignal.timeout(24_000);
@@ -294,8 +296,22 @@ export default function (pi: ExtensionAPI) {
 			const signal = AbortSignal.any([deadline, AbortSignal.timeout(5_000)]);
 			const benefit = await linkedBenefit(auth.accountId, path => api(auth, path, { redirect: "error", signal }))
 				.catch(() => undefined);
-			if (benefit) apiCredits = await refreshCredits(auth.accountId, benefit,
-				AbortSignal.any([deadline, AbortSignal.timeout(16_000)]), checkBalance ? undefined : previous.apiCredits, browseEntry());
+			if (benefit) {
+				const access = {
+					events: pi.events,
+					signal: AbortSignal.any([check, deadline, AbortSignal.timeout(16_000)]),
+					current: async () => {
+						const login = await readAuth();
+						const claim = accessAccountId(login.access);
+						return (!claim || claim === auth.accountId) && (login.accountId ?? claim) === auth.accountId;
+					},
+				};
+				// Connect under the same lock as normal refreshes. Publish this first reading directly.
+				apiCredits = trigger === "connect" && benefit.expiresAt > Date.now()
+					? await connectCredits(access, auth.accountId, benefit)
+					: await refreshCredits(access, auth.accountId, benefit,
+						trigger === "manual" || trigger === "mutation" ? undefined : previous.apiCredits);
+			}
 		}
 		const available = credits.status === "fulfilled" ? credits.value : undefined;
 		return { key: quotaKey(auth), renewedFrom, view: {
@@ -367,8 +383,9 @@ export default function (pi: ExtensionAPI) {
 	 */
 	const refresh = async (
 		ctx: ExtensionContext,
-		trigger: "turn" | "timer" | "manual" | "mutation" | "reset" = "turn",
+		trigger: Refresh = "turn",
 		getAuth = () => resolveAuth(ctx.modelRegistry),
+		check?: AbortSignal,
 	) => {
 		const minAge = trigger === "timer" ? TIMER_MIN_AGE_MS : trigger === "turn" ? AFTER_TURN_MIN_MS : 0;
 		// Mutations must not reuse a refresh that began before the change.
@@ -390,7 +407,7 @@ export default function (pi: ExtensionAPI) {
 				// Include the access token so a login refresh or re-login starts from a clean snapshot
 				// instead of reusing a cached "login expired" error for the same account.
 				const result = await shared.refresh(quotaKey(auth), minAge,
-					previous => fetchView(auth, trigger === "manual" || trigger === "mutation", previous, getAuth),
+					previous => fetchView(auth, trigger, previous, getAuth, check),
 					trigger === "manual");
 				const [current, connected] = await Promise.all([readAuth().catch(() => undefined), creditConnection()]);
 				if (closed) return;
@@ -457,6 +474,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		closed = true;
+		lifetime.abort();
 		unwatch?.();
 		settings.close();
 		connecting?.abort();
@@ -526,19 +544,20 @@ export default function (pi: ExtensionAPI) {
 					}
 					return;
 				}
-				const options = await creditConnection()
-					? ["Check balance", "Disconnect Chrome"]
-					: ["Connect Chrome", "Import table"];
+				const connected = await creditConnection();
 				if (closed) return;
-				action = await ctx.ui.select(title, options);
+				action = connected
+					? await ctx.ui.select(title, ["Check balance", "Disconnect Chrome"])
+					: await ctx.ui.select(title + " · Connect: recurring read-only checks of the linked org in a background tab",
+						["Connect Chrome", "Import table"]);
 				if (closed || !action) return;
 			} else if (command && command !== "reset") {
 				notify("Use /codex credits, /codex fast or /codex reset.", "info");
 				return;
 			}
 
-			const refreshLimits = async (signal?: AbortSignal, afterChange = false) => {
-				await refresh(ctx, afterChange ? "mutation" : "manual");
+			const refreshLimits = async (signal?: AbortSignal, trigger: Refresh = "manual") => {
+				await refresh(ctx, trigger, undefined, signal);
 				if (closed || signal?.aborted) return false;
 				if (!hasLogin) {
 					notify("pi is not logged in to a ChatGPT (Codex) account. Run /login and pick ChatGPT.", "error");
@@ -556,25 +575,19 @@ export default function (pi: ExtensionAPI) {
 				const controller = connecting = new AbortController();
 				const { signal } = controller;
 				const login = action !== "Check balance";
-				notify(login ? "Checking your current Chrome sign-in via Pi Browse. A temporary background tab will close after verification." :
+				notify(login ? "Checking Platform in an inactive Chrome tab." :
 					"Checking Platform in the background. You can continue chatting.", "info");
 				background((async () => {
-					if (!await refreshLimits(signal)) return;
+					if (!await refreshLimits(signal, login ? "connect" : "manual")) return;
 					const account = view.usage?.account_id;
 					const benefit = view.apiCredits;
 					if (!account || !benefit || benefit.expiresAt <= Date.now()) {
 						notify("No verified linked API benefit in this session.", "warning");
 						return;
 					}
-					if (login) {
-						await connectCredits(account, benefit, AbortSignal.any([signal, AbortSignal.timeout(16_000)]), browseEntry());
-						signal.throwIfAborted();
-						if (!await refreshLimits(signal, true)) return;
-					}
-					const current = view.apiCredits;
-					if (current?.verified && current.snapshot) {
-						notify(apiSegment(current, Date.now()).plain, "info");
-					} else notify("Could not verify Platform. Check your sign-in and organization.", "warning");
+					if (benefit.verified && benefit.snapshot) {
+						notify(apiSegment(benefit, Date.now()).plain, "info");
+					} else notify("Could not verify Platform. Check that one grants reader is enabled, then verify sign-in and organization.", "warning");
 				})().catch(error => {
 					if (!signal.aborted) notify(browserWarning(error), "warning");
 				}).finally(() => { if (connecting === controller) connecting = undefined; }));
@@ -632,7 +645,7 @@ export default function (pi: ExtensionAPI) {
 						notify("Could not save the API credit snapshot.", "error");
 						return;
 					}
-					if (!await refreshLimits(undefined, true)) return;
+					if (!await refreshLimits(undefined, "mutation")) return;
 				}
 				report();
 				return;

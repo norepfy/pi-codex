@@ -41,7 +41,9 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 
 ## API credits (optional)
 
-Automatic balance checks require [pi-browse](https://github.com/norepfy/pi-browse) ≥ 0.2.6. Sign in to OpenAI Platform in Chrome, then run `/codex credits` → `Connect Chrome`. Balance stays hidden until connected.
+Quota, resets, speed settings and manual `Import table` work on their own. For automatic checks, load one compatible reader such as an up-to-date [pi-browse](https://github.com/norepfy/pi-browse) in the same Pi session. Sign in to OpenAI Platform in Chrome, select the linked organization and choose `/codex credits` → `Connect Chrome`. This allows recurring read-only checks in an inactive tab for this login and organization. Choose `Disconnect Chrome` to revoke access across sessions.
+
+Codex discovers a reader afresh via `pi.events` (`openai:platform-grants:v1`). Only a callback is broadcast. The linked organization and rendered table are exchanged privately; Codex verifies the organization and parses the USD amounts. With no reader or multiple readers, no browser request is made. Enable just one trusted reader and run `/reload`; installed files alone are not used.
 
 Once Chrome confirms the current grant is spent and the organization has zero balance, the bar hides it and pauses automatic checks until a new benefit period (a Codex reset does not trigger a re-check). After a top-up, run `/codex` or `/codex credits` → `Check balance`.
 
