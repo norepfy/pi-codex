@@ -41,22 +41,25 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 
 ## API credits (optional)
 
-Quota, resets, speed settings and manual `Import table` work on their own. For automatic checks, load one compatible reader such as an up-to-date [pi-browse](https://github.com/norepfy/pi-browse) in the same Pi session. Sign in to OpenAI Platform in Chrome, select the linked organization and choose `/codex credits` → `Connect Chrome`. This allows recurring read-only checks in an inactive tab for this login and organization. Choose `Disconnect Chrome` to revoke access across sessions.
+Quota, resets, speed settings and manual `Import table` work on their own. For automatic checks, load one compatible reader such as an up-to-date [pi-browse](https://github.com/norepfy/pi-browse) in the same Pi session. Sign in to OpenAI Platform in Chrome, select the linked organization and choose `/codex credits` → `Connect Chrome`. This allows recurring read-only checks in an inactive tab for this login and organization. During a connection or balance check, reopen `/codex credits` and select `Cancel check` to cancel just that request. `Disconnect Chrome` revokes access across sessions. A connection request queued before you disconnected cannot restore access.
+
+Pi Browse closes its temporary tab after each check unless it is no longer safe to do so. If you switch to the tab, it stays yours. The check can continue once in a new background tab without waiting for you to close yours.
 
 Codex discovers a reader afresh via `pi.events` (`openai:platform-grants:v1`). Only a callback is broadcast. The linked organization and rendered table are exchanged privately; Codex verifies the organization and parses the USD amounts. With no reader or multiple readers, no browser request is made. Enable just one trusted reader and run `/reload`; installed files alone are not used.
 
 Once Chrome confirms the current grant is spent and the organization has zero balance, the bar hides it and pauses automatic checks until a new benefit period (a Codex reset does not trigger a re-check). After a top-up, run `/codex` or `/codex credits` → `Check balance`.
 
-Settings, imported credits, and snapshots live in `codex/` under the Pi agent directory. `credits-connection` stores only a short account and organization fingerprint—not Chrome credentials.
+Settings, imported credits, and snapshots live in `codex/` under the Pi agent directory. `credits-connection` holds a short account and organization fingerprint when connected, or a random revocation marker after disconnection. It never contains Chrome credentials.
 
 <details>
 <summary>Display rules, polling, and endpoints</summary>
 
 ### Display rules
 
+- **Narrow terminals:** The title drops first, then labels and spacing shrink. For example: `5h 2h30m 12%│W 3d4h 59%│$96.58 13d7h│R×2`. `W` and `D` stand for weekly and daily limits, and `R×2` means two banked resets. Used percentages and the dollar balance take priority as space runs out.
 - **Bars:** Show used quota (amber over 50%, red over 75%). A `┃` marker sits at the elapsed fraction of the window (linear pace) when the bar is at least 6 characters wide.
 - **Banked resets:** Amber when any available reset expires within 14 days, red within 7 days (inclusive), and an animated four-color gradient within 24 hours.
-- **Announced reset:** Shown after banked resets in local time (`reset card` for a reset-card grant) with the same gradient; dropped first on narrow terminals. Only upcoming announcements are shown—nothing is guessed from past intervals, and fetch failures silently keep the last value.
+- **Announced reset:** Shown in local time with the same gradient. If it won’t fit on the quota line, the forecast moves into the existing divider below. `reset` means a quota reset; `reset card` or `card` means a card grant. Very narrow views show just the date. Only upcoming announcements are shown—nothing is guessed from past intervals, and fetch failures silently keep the last value.
 - **Source:** Announcements come anonymously from [AIHOT](https://aihot.news/codex-reset)'s public Codex reset calendar (no API key). Windows are predicted from the original post and past resets, not an official OpenAI schedule.
 
 ### Multi-session polling

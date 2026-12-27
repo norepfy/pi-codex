@@ -41,22 +41,25 @@ pi install npm:pi-buff-codex
 
 ## API Credits（可选）
 
-套餐额度、重置卡、速度设置和手动导入（`Import table`）均可独立使用。自动查余额需在同一 Pi 会话中启用一个兼容的读取扩展，例如最新版 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 并选中关联组织后，选择 `/codex credits` → `Connect Chrome`，即可授权在非活动标签页中定期只读查询当前账号与组织的余额。选择 `Disconnect Chrome` 可在所有会话撤权。
+套餐额度、重置卡、速度设置和手动导入（`Import table`）均可独立使用。自动查余额需在同一 Pi 会话中启用一个兼容的读取扩展，例如最新版 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 并选中关联组织后，选择 `/codex credits` → `Connect Chrome`，即可授权在非活动标签页中定期只读查询当前账号与组织的余额。连接或手动查余额期间，再次打开 `/codex credits` 选择 `Cancel check`，只取消这次请求。选择 `Disconnect Chrome` 则在所有会话撤权，之前排队的连接请求也不会重新授权。
+
+使用 Pi Browse 时，查完会关闭仍由它控制的临时页。如果你切到该页，Browse 会把它留给你，本次查询可另开一个后台页继续。你不用先关掉正在使用的页面。
 
 Codex 每次查询前通过 `pi.events`（`openai:platform-grants:v1`）发现读取能力，事件只广播回调。关联组织和渲染后的表格通过私下调用传递，由 Codex 核对组织并解析美元金额。没有或有多个提供方时不会请求浏览器。请只启用一个可信读取扩展并执行 `/reload`；仅在磁盘上安装不会生效。
 
 当 Chrome 确认本期赠送额度已用完且组织余额为零时，额度栏会隐藏余额并暂停自动查询，进入新权益周期后恢复（Codex 重置不会触发查余额）。充值后可运行 `/codex` 或 `/codex credits` → `Check balance` 立即查询。
 
-设置、导入的余额和快照存放在 Pi agent 目录的 `codex/` 下。`credits-connection` 只记录用于自动查余额的账号与组织短摘要，不保存 Chrome 凭据。
+设置、导入的余额和快照存放在 Pi agent 目录的 `codex/` 下。`credits-connection` 在连接时记录账号与组织的短摘要，断开后只保留一个随机撤权标记，不保存 Chrome 凭据。
 
 <details>
 <summary>显示规则、轮询与接口</summary>
 
 ### 显示规则
 
+- **窄屏：** 空间不足时先省略标题，再缩写标签、收紧间距。例如 `5h 2h30m 12%│W 3d4h 59%│$96.58 13d7h│R×2`。`W` 和 `D` 分别表示周、日额度，`R×2` 表示还有两张重置卡。放不下全部信息时优先保留两档已用百分比和余额。
 - **进度条：** 显示已用比例（超过 50% 变黄、超过 75% 变红）。宽度至少为 6 格时，会在已过时间比例处画一条 `┃` 线性参考线。
 - **重置卡数量：** 任一可用卡将在 14 天内到期时变黄、7 天内变红（均含边界），24 小时内改用四色动态渐变。
-- **重置预告：** 紧跟重置卡数量之后，按本机时区显示（发放重置卡时显示 `reset card`），使用相同渐变色，窄屏时最先省略。仅显示尚未结束的预告，不根据历史间隔推测，获取失败时静默保留上次的值。
+- **重置预告：** 按本机时区显示，使用相同渐变色。主行放不下时，预告移到下方分隔线中间，不额外占行。额度重置标为 `reset`，发卡标为 `reset card` 或 `card`。极窄时只显示日期。仅显示尚未结束的预告，不根据历史间隔推测，获取失败时静默保留上次的值。
 - **预告来源：** 匿名读取 [AIHOT](https://aihot.news/codex-reset) 的公开 Codex 重置日历（无需 API Key）。时间为 AIHOT 根据原帖和历史重置推算，并非 OpenAI 官方时间表。
 
 ### 多会话轮询

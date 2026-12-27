@@ -4,7 +4,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { watch, watchFile, unwatchFile } from "node:fs";
+import { renameSync, watch, watchFile, unwatchFile } from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -49,12 +49,16 @@ export function watchFiles(dir: string, handlers: Record<string, () => void>) {
 	};
 }
 
-export async function writePrivate(path: string, contents: string) {
+export async function writePrivate(path: string, contents: string, beforePublish?: () => Promise<void>) {
 	await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
 	const tmp = `${path}.${randomUUID()}.tmp`;
 	try {
 		await fs.writeFile(tmp, contents, { mode: 0o600, flag: "wx" });
-		await fs.rename(tmp, path);
+		if (beforePublish) {
+			await beforePublish();
+			// No event-loop turn between the final consent check and the atomic publish.
+			renameSync(tmp, path);
+		} else await fs.rename(tmp, path);
 	} catch (error) {
 		await fs.rm(tmp, { force: true }).catch(() => {});
 		throw error;

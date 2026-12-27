@@ -70,10 +70,10 @@ export function formatDuration(ms: number): string {
 }
 
 /** pi-sub-bar's Codex labels: 5h, Day, Week. */
-export function windowLabel(seconds?: number): string {
+export function windowLabel(seconds?: number, brief = false): string {
 	const hours = Math.round((seconds ?? 0) / 3600);
-	if (hours >= 144) return "Week";
-	if (hours >= 24) return "Day";
+	if (hours >= 144) return brief ? "W" : "Week";
+	if (hours >= 24) return brief ? "D" : "Day";
 	return `${hours}h`;
 }
 
@@ -96,33 +96,35 @@ interface Segment {
 	bar?: number;
 }
 
-/** How much of the line to show; renderQuota tries these from fullest to tightest. */
+/** Try shorter labels before dropping fields. Keep the longest window and its countdown last. */
 interface Detail {
-	title: boolean;
-	bar: boolean;
-	resetTime: boolean;
-	resets: boolean;
-	api?: "balance" | "summary" | "compact" | "hidden";
-	/** Next announced reset; dropped before the banked reset count. */
-	nextReset: boolean;
-	/** Windows shown, longest last: 2 is 5h and Week, 1 is Week alone. */
-	windows: number;
+	title?: boolean;
+	bar?: boolean;
+	times?: 1 | 2;
+	resets?: boolean;
+	api: "bar" | "balance" | "summary" | "compact" | "hidden";
+	longestOnly?: boolean;
+	brief?: boolean;
 }
 
-/** Drop the title first, then compact, then drop from the end of the line, except that Week outlasts 5h. */
-const DETAILS: Detail[] = [
-	{ title: true, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2 },
-	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2 },
-	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2, api: "balance" },
-	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2, api: "summary" },
-	{ title: false, bar: false, resetTime: true, resets: true, nextReset: true, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: true, nextReset: true, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: true, nextReset: false, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2, api: "compact" },
-	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2, api: "hidden" },
-	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 1, api: "hidden" },
+const timed = { times: 2, resets: true, api: "summary" } as const;
+const full = { ...timed, bar: true };
+const LEVELS: Detail[] = [
+	{ ...full, title: true, api: "bar" },
+	{ ...full, api: "bar" },
+	{ ...full, api: "balance" },
+	full,
+	timed,
+	{ ...timed, api: "compact" },
+	{ times: 1, resets: true, api: "compact" },
+	{ resets: true, api: "compact" },
+	{ api: "compact" },
+	{ resets: true, api: "hidden" },
+	{ api: "hidden" },
+	{ api: "hidden", longestOnly: true, times: 1 },
+	{ api: "hidden", longestOnly: true },
 ];
+const DETAILS = LEVELS.flatMap(level => level.title ? [level] : [level, { ...level, brief: true }]);
 
 /** Elapsed fraction of a rate-limit window, clamped to [0, 1]. */
 function elapsedRatio(window: RateLimitWindow, now: number): number | undefined {
@@ -165,10 +167,10 @@ function renderBar(paint: Paint, color: Color, used: number, barWidth: number, p
 }
 
 /** Window segment: bold title, plain reset time, heavy line bar with elapsed-time pace marker, and used percent. */
-function windowSegment(window: RateLimitWindow, now: number, detail: Detail): Segment {
-	const label = windowLabel(window.limit_window_seconds);
-	const reset = detail.resetTime && typeof window.reset_at === "number" ? formatDuration(window.reset_at * 1000 - now) : "";
-	return progressSegment(label, reset, window.used_percent ?? 0, detail.bar, "", elapsedRatio(window, now));
+function windowSegment(window: RateLimitWindow, now: number, detail: Detail, showTime: boolean): Segment {
+	const label = windowLabel(window.limit_window_seconds, detail.brief);
+	const reset = showTime && typeof window.reset_at === "number" ? formatDuration(window.reset_at * 1000 - now) : "";
+	return progressSegment(label, reset, window.used_percent ?? 0, !!detail.bar, "", elapsedRatio(window, now));
 }
 
 function progressSegment(label: string, reset: string, percent: number, showBar: boolean, balance = "", pace?: number): Segment {
@@ -225,7 +227,7 @@ function creditTotals(credits: ApiCredits, now: number) {
 }
 
 /** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
-export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "balance" | "summary" | "compact" = "details"): Segment {
+export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "balance" | "summary" | "brief" | "compact" = "details"): Segment {
 	const { snapshot, expiresAt } = credits;
 	if (expiresAt <= now) return textSegment("Credit expired", "error");
 	if (credits.stale && mode !== "details") return textSegment("Credit ?", "warning");
@@ -255,9 +257,10 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 		return progressSegment("Credit", expiry, (issued - total) * 100 / issued, true, balance);
 	}
 	if (!expiry || (snapshot && !total)) return compact;
+	const suffix = mode === "brief" && !partial ? expiry : `(${expiry})`;
 	return {
-		plain: `${label} (${expiry})`,
-		paint: paint => paint.fg("muted", label) + " " + paint.fg(color, `(${expiry})`),
+		plain: `${label} ${suffix}`,
+		paint: paint => paint.fg("muted", label) + " " + paint.fg(color, suffix),
 	};
 }
 
@@ -266,7 +269,7 @@ function isExhausted(credits: ApiCredits, now: number): boolean {
 		&& creditTotals(credits, now).total === 0);
 }
 
-function segmentsFor(view: QuotaView, detail: Detail, now: number, gradientTitle?: string): Segment[] {
+function segmentsFor(view: QuotaView, periods: RateLimitWindow[], detail: Detail, now: number, gradientTitle?: string): Segment[] {
 	const segments: Segment[] = [];
 	if (detail.title) {
 		const title = gradientTitle ?? "Codex";
@@ -276,13 +279,17 @@ function segmentsFor(view: QuotaView, detail: Detail, now: number, gradientTitle
 		});
 	}
 	if (view.error) segments.push(textSegment(view.error, "dim"));
-	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
-	if (view.apiCredits && detail.api !== "hidden" && !isExhausted(view.apiCredits, now)) {
-		segments.push(apiSegment(view.apiCredits, now, detail.api ?? (detail.bar ? "bar" : "summary")));
+	for (const [index, window] of periods.entries()) {
+		const rank = periods.length - index;
+		if (detail.longestOnly && rank > 1) continue;
+		segments.push(windowSegment(window, now, detail, rank <= (detail.times ?? 0)));
+	}
+	if (view.apiCredits && detail.api !== "hidden") {
+		segments.push(apiSegment(view.apiCredits, now, detail.brief && detail.api === "summary" ? "brief" : detail.api));
 	}
 	if (detail.resets && view.resets) {
 		const remaining = (view.resetExpiresAt ?? Infinity) - now;
-		const text = `${view.resets} reset${view.resets === 1 ? "" : "s"}`;
+		const text = detail.brief ? `R×${view.resets}` : `${view.resets} reset${view.resets === 1 ? "" : "s"}`;
 		if (remaining <= EMPHASIS_AT_MS) {
 			segments.push({ plain: text, paint: (paint) => paint.gradient?.(text) ?? paint.fg("error", text) });
 		} else {
@@ -290,38 +297,68 @@ function segmentsFor(view: QuotaView, detail: Detail, now: number, gradientTitle
 			segments.push(textSegment(text, color));
 		}
 	}
-	// Hide an announcement whose window has passed even before the next calendar fetch drops it.
-	if (detail.nextReset && view.nextReset && view.nextReset.through >= now) {
-		const label = view.nextReset.kind === "reset" ? "reset" : "reset card";
-		const text = `${label} ${formatResetWindow(view.nextReset.from, view.nextReset.through)}`;
-		segments.push({ plain: text, paint: (paint) => paint.gradient?.(text) ?? paint.fg("accent", text) });
-	}
 	return segments;
 }
 
-const DIVIDER = " │ ";
-const textWidth = (segments: Segment[]) =>
-	segments.reduce((sum, segment) => sum + [...segment.plain].length, 0) + DIVIDER.length * Math.max(0, segments.length - 1);
-const barCount = (segments: Segment[]) => segments.filter((segment) => segment.bar !== undefined).length;
-const minWidth = (segments: Segment[]) => textWidth(segments) + barCount(segments) * MIN_BAR;
+/** Keep complete times when possible. On the narrowest rows, show dates, not a clipped timestamp. */
+function announcement(event: ResetAnnouncement, now: number, width = Infinity) {
+	const { kind, from, through } = event;
+	const when = formatResetWindow(from, through);
+	const full = `${kind === "reset" ? "reset" : "reset card"} ${when}`;
+	if (full.length <= width) return full;
+	const compact = `${kind} ${when}`;
+	if (compact.length <= width) return compact;
+	const hours = compact.replaceAll(":00", "h");
+	if (hours.length <= width) return hours;
+	const first = localDay(from);
+	const last = localDay(through);
+	const days = first === last ? first : `${first}–${last}`;
+	const short = first.slice(0, 2) === last.slice(0, 2) ? `${first}–${last.slice(3)}` : days;
+	const started = from <= now;
+	const edge = started ? last : first;
+	const hint = started ? "…" + edge : edge + "…";
+	return [days, short, hint, edge].map(date => `${kind} ${date}`).find(text => text.length <= width);
+}
 
-/**
- * One line fitting `width` (pi refuses wider lines): the fullest detail that fits, with bars sharing
- * whatever width the text leaves. When nothing fits, an error is cut short, otherwise the line is empty.
- */
+const highlight = (paint: Paint, text: string) => paint.gradient?.(text) ?? paint.fg("accent", text);
+
+/** The widget already owns a divider row. Use its center for a forecast that did not fit above. */
+function divider(width: number, paint: Paint, now: number, event?: ResetAnnouncement) {
+	const text = event && announcement(event, now, width);
+	const rule = (length: number) => paint.fg("dim", "─".repeat(Math.max(0, length)));
+	if (!text) return rule(width);
+	const gap = width - text.length;
+	const left = Math.floor(gap / 2);
+	if (gap < 4) return " ".repeat(left) + highlight(paint, text) + " ".repeat(gap - left);
+	return rule(left - 1) + " " + highlight(paint, text) + " " + rule(gap - left - 1);
+}
+
+/** Fit the quotas first. An announcement can share spare columns, never displace data. */
 export function renderQuota(view: QuotaView, width: number, paint: Paint, now = Date.now()): string[] {
-	const error = view.error && [...view.error];
-	let segments: Segment[] = [];
+	const event = view.nextReset && view.nextReset.through >= now ? view.nextReset : undefined;
+	const notice = event && announcement(event, now);
+	const periods = windows(view.usage);
+	if (view.apiCredits && isExhausted(view.apiCredits, now)) view = { ...view, apiCredits: undefined };
+	const spaced = " │ ";
+	const preferredBar = periods.some(period => elapsedRatio(period, now) !== undefined) ? MIN_PACE_BAR : MIN_BAR;
 	for (const detail of DETAILS) {
-		const candidate = segmentsFor(view, detail, now, paint.gradientTitle);
-		if (minWidth(candidate) <= width) {
-			segments = candidate;
-			break;
-		}
+		const segments = segmentsFor(view, periods, detail, now, paint.gradientTitle);
+		const text = segments.reduce((sum, segment) => sum + [...segment.plain].length, 0);
+		const bars = segments.filter(segment => segment.bar !== undefined).length;
+		const gaps = Math.max(0, segments.length - 1);
+		// Spend space on a useful pace marker before spelling out labels or padding separators.
+		const roomy = width - text - gaps * spaced.length >= bars * preferredBar;
+		if (!roomy && !detail.brief && !detail.title) continue;
+		const separator = detail.brief && !roomy ? "│" : spaced;
+		const available = width - text - gaps * separator.length;
+		if (available < bars * MIN_BAR) continue;
+		const inline = notice && separator.length + notice.length + bars * preferredBar <= available;
+		const free = inline ? available - separator.length - notice.length : available;
+		const barWidth = bars ? Math.floor(free / bars) : 0;
+		const fields = segments.map(segment => segment.paint(paint, barWidth));
+		if (inline) fields.push(highlight(paint, notice));
+		return [fields.join(paint.fg("dim", separator)), divider(width, paint, now, inline ? undefined : event)];
 	}
-	if (!segments.length && error && width > 1) segments = [textSegment(`${error.slice(0, width - 1).join("")}…`, "dim")];
-	const bars = barCount(segments);
-	const barWidth = bars ? Math.max(MIN_BAR, Math.floor((width - textWidth(segments)) / bars)) : 0;
-	const line = segments.map((segment) => segment.paint(paint, barWidth)).join(paint.fg("dim", DIVIDER));
-	return [line, paint.fg("dim", "─".repeat(Math.max(1, width)))]; // pi-sub-bar's bottom divider
+	const error = view.error && width > 1 ? paint.fg("dim", [...view.error].slice(0, width - 1).join("") + "…") : "";
+	return [error, divider(width, paint, now, event)];
 }
