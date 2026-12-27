@@ -57,7 +57,7 @@ Settings, imported credits, and snapshots live in `codex/` under the Pi agent di
 ### Display rules
 
 - **Narrow terminals:** The title drops first, then labels and spacing shrink. For example: `5h 2h30m 12%│W 3d4h 59%│$96.58 13d7h│R×2`. `W` and `D` stand for weekly and daily limits, and `R×2` means two banked resets. Used percentages and the dollar balance take priority as space runs out.
-- **Bars:** Show used quota (amber over 50%, red over 75%). A `┃` marker sits at the elapsed fraction of the window (linear pace) when the bar is at least 6 characters wide.
+- **Bars:** Show used quota (amber over 50%, red over 75%). On bars at least 6 cells wide, `┃` marks the elapsed fraction of the window (linear pace). It stays hidden at either end of the bar.
 - **Banked resets:** Amber when any available reset expires within 14 days, red within 7 days (inclusive), and an animated four-color gradient within 24 hours.
 - **Announced reset:** Shown in local time with the same gradient. If it won’t fit on the quota line, the forecast moves into the existing divider below. `reset` means a quota reset; `reset card` or `card` means a card grant. Very narrow views show just the date. Only upcoming announcements are shown—nothing is guessed from past intervals, and fetch failures silently keep the last value.
 - **Source:** Announcements come anonymously from [AIHOT](https://aihot.news/codex-reset)'s public Codex reset calendar (no API key). Windows are predicted from the original post and past resets, not an official OpenAI schedule.

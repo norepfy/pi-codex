@@ -113,6 +113,13 @@ export function sharedRefresh<V>(name: string) {
 		}
 	};
 
+	// Passive updates and refreshes must share the same fallback if the file rolls back.
+	const accept = (snapshot: Snapshot<V>) => {
+		if (state?.key === snapshot.key && snapshot.fetchedAt < state.fetchedAt) return false;
+		state = snapshot;
+		return true;
+	};
+
 	const write = async (snapshot: Snapshot<V>, owner: string) => {
 		const tmp = `${file()}.${randomUUID()}.tmp`;
 		try {
@@ -181,6 +188,7 @@ export function sharedRefresh<V>(name: string) {
 
 	return {
 		read,
+		accept,
 		/**
 		 * Returns the newest view for this account. Fetches only if no session has tried within
 		 * `minAge` and no cooldown is active; otherwise the shared snapshot is reused.
@@ -197,8 +205,7 @@ export function sharedRefresh<V>(name: string) {
 				initial ??= shared?.revision ?? "";
 				// Only a publication made while waiting can bridge a token renewal.
 				const newer = !!shared?.revision && shared.revision !== initial;
-				if (shared && (shared.key === key || newer) && shared.fetchedAt >= (state?.fetchedAt ?? 0)) {
-					state = shared;
+				if (shared && (shared.key === key || newer) && accept(shared)) {
 					joined = joinManual && newer && !!shared.manual;
 					if (joined) return true;
 				}

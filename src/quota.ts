@@ -141,9 +141,9 @@ const MIN_PACE_BAR = 6;
 /** Thin `pi-sub-bar` line bar (`━`) with an optional `┃` elapsed-time pace marker. */
 function renderBar(paint: Paint, color: Color, used: number, barWidth: number, pace?: number): string {
 	const filled = Math.round((used / 100) * barWidth);
-	// Round elapsed time like the fill, keeping the marker inside the last cell at 100%.
-	const marker = pace === undefined || barWidth < MIN_PACE_BAR
-		? -1 : Math.min(barWidth - 1, Math.max(0, Math.round(pace * barWidth)));
+	// Round like the fill, but only draw ┃ between two line cells.
+	const position = Math.round((pace ?? 0) * barWidth);
+	const marker = barWidth >= MIN_PACE_BAR && position > 0 && position < barWidth - 1 ? position : -1;
 	let result = "";
 	let runColor: Color | undefined;
 	let runText = "";

@@ -378,7 +378,7 @@ export default function (pi: ExtensionAPI) {
 		const account = snapshot?.view.usage?.account_id;
 		if (account && auth.accountId && account !== auth.accountId) return hide(ctx);
 		if (!snapshot && source?.login !== storedKey) return hide(ctx);
-		const changed = snapshot && (!snapshot.revision || source?.revision !== snapshot.revision);
+		const changed = snapshot && shared.accept(snapshot) && (!snapshot.revision || source?.revision !== snapshot.revision);
 		const next = withoutDisconnectedBalance(changed ? snapshot.view : view, connected);
 		if (next === view) return;
 		if (changed) {
