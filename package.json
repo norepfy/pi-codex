@@ -3,7 +3,7 @@
 	"version": "0.2.15",
 	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
-	"license": "SEE LICENSE IN LICENSE",
+	"license": "MIT",
 	"keywords": [
 		"pi-package",
 		"pi-extension",
