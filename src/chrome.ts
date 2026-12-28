@@ -2,7 +2,7 @@ import type { EventBus } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type ApiBenefit, type ApiCredits, parseGrants, readCredits, verifiedSpent } from "./credits.ts";
+import { type ApiBenefit, type ApiCredits, parseGrantTables, readCredits, verifiedSpent } from "./credits.ts";
 import { accountKey, codexDir, writePrivate } from "./shared.ts";
 
 const marker = () => join(codexDir(), "credits-connection");
@@ -27,13 +27,13 @@ export function browserWarning(error: unknown) {
 }
 
 type Access = { events: EventBus; signal: AbortSignal; current: () => Promise<boolean> };
-type Reader = (org: string, signal: AbortSignal) => Promise<{org: string; table: string}>;
+type Reader = (org: string, signal: AbortSignal) => Promise<{org: string; tables: unknown}>;
 
 // Pi dispatches synchronously. Only broadcast a collector, never the request or result.
 function discover(events: EventBus): Reader {
 	let collecting = true;
 	const offers: Reader[] = [];
-	events.emit("openai:platform-grants:v1", (read: Reader) => {
+	events.emit("openai:platform-grants:v2", (read: Reader) => {
 		if (collecting) offers.push(read);
 	});
 	collecting = false;
@@ -57,7 +57,7 @@ async function observe(access: Access, benefit: ApiBenefit, revision: string): P
 	await verify(access, revision);
 	if (result?.org !== benefit.org) throw Object.assign(Error(), {code:"organization"});
 	const checkedAt = Date.now();
-	const snapshot = typeof result.table === "string" && parseGrants(result.table, benefit, checkedAt);
+	const snapshot = parseGrantTables(result.tables, benefit, checkedAt);
 	if (!snapshot) throw Object.assign(Error(), {code:"unverified"});
 	return { ...benefit, snapshot, verified: true };
 }

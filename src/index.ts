@@ -660,15 +660,20 @@ export default function (pi: ExtensionAPI) {
 					}
 					const url = "https://platform.openai.com/settings/organization/billing/credit-grants?with_org=" + benefit.org;
 					notify(url, "info");
-					const input = await ctx.ui.editor("Paste Credit Grants table including header (not an API key)");
+					const input = await ctx.ui.editor("Paste the linked organization's USD Credit Grants table with column headers (not an API key)");
 					if (closed || !input?.trim()) return;
 					const snapshot = parseGrants(input, benefit, Date.now());
 					if (!snapshot) {
-						notify("Could not verify the USD table. Copy from Received through the last row.", "warning");
+						notify("Could not verify the USD Credit Grants table. Copy the column headers and all grant rows.", "warning");
 						return;
 					}
 					try {
-						await saveCredits(account, benefit, snapshot);
+						await saveCredits(account, benefit, snapshot, async () => {
+							const login = await readAuth();
+							const claim = accessAccountId(login.access);
+							if (closed || benefit.expiresAt <= Date.now() || (claim && claim !== account)
+								|| (login.accountId ?? claim) !== account) throw Error("The login or benefit changed.");
+						});
 					} catch {
 						notify("Could not save the API credit snapshot.", "error");
 						return;

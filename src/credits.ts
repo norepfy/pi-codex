@@ -67,49 +67,96 @@ export async function linkedBenefit(account: string, get: (path: string) => Prom
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const dollars = /^(?:US)?\$(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/;
 const money = (text: string) => dollars.test(text) ? Number(text.replace(/[,.$A-Z]/g, "")) : NaN;
-// Keep table boundaries strict. A complete row with an unverifiable amount
-// or expiry affects the total, not the other independently verifiable rows.
-const grantRow = /^[A-Z][a-z]{2} \d{1,2}, \d{4}\s+(Available|Inactive|Expired|Exhausted|Used)\s+(\S+?)\s*\/\s*(\S+)\s+(.+)$/;
+const columns = ["received", "state", "balance", "expires"];
+const englishDay = "[A-Z][a-z]{2} \\d{1,2}, \\d{4}";
+const day = "(?:" + englishDay + "|\\d{4}-\\d{2}-\\d{2})";
+const flatRow = new RegExp("^(" + day + ")\\s+(.+?)\\s+(\\S+\\s*/\\s*\\S+)\\s+(.+)$");
 
-/** Only accept the Credit Grants table, never its page-wide spent / issued summary. */
+function columnOrder(header: unknown): number[] | undefined {
+	if (!Array.isArray(header) || header.length !== columns.length || !header.every(cell => typeof cell === "string")) return;
+	const names = header.map(cell => cell.trim().toLowerCase());
+	const order = columns.map(name => names.indexOf(name));
+	if (order.every(i => i >= 0)) return order;
+}
+
+function calendarDay(text: string): number {
+	const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+	if (iso) {
+		const [, y, m, d] = iso;
+		const date = new Date(Number(y), Number(m) - 1, Number(d));
+		return date.getFullYear() === Number(y) && date.getMonth() === Number(m) - 1 && date.getDate() === Number(d)
+			? date.getTime() : NaN;
+	}
+	const time = Date.parse(text);
+	return Number.isFinite(time) && date.format(time) === text ? time : NaN;
+}
+
+/** Browser replies preserve table and cell boundaries. Never combine tables. */
+export function parseGrantTables(tables: unknown, benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
+	if (!Array.isArray(tables)) return;
+	const candidates = tables.filter(table => Array.isArray(table) && columnOrder(table[0]));
+	if (candidates.length !== 1) return;
+	const [header, ...rows] = candidates[0];
+	return parseRows(rows, columnOrder(header)!, benefit, now);
+}
+
+/** Manual import: favor pasted TSV, then accept the plain-text copy of the same table. */
 export function parseGrants(text: string, benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
-	const rows = text.trim().split(/\r?\n/);
-	const header = rows.findIndex(row => /^Received\s+State\s+Balance\s+Expires$/i.test(row.trim()));
-	if (header < 0 || header === rows.length - 1 || benefit.expiresAt <= now) return;
+	if (text.length > 32000) return;
+	const lines = text.split(/\r?\n/);
+	const headers = lines.flatMap((line, i) => {
+		const tabbed = line.includes("\t");
+		const order = columnOrder(tabbed ? line.split("\t") : line.trim().split(/\s+/));
+		const canonical = order?.every((col, j) => col === j);
+		return order && (tabbed || canonical) ? [{ i, canonical, order }] : [];
+	});
+	if (headers.length !== 1) return;
+	const [{ i, canonical, order }] = headers;
+	const rows = lines.slice(i + 1).filter(line => line.trim() || line.includes("\t")).map(line => line.includes("\t")
+		? line.split("\t") : canonical ? flatRow.exec(line.trim())?.slice(1) : undefined);
+	return parseRows(rows, order, benefit, now);
+}
+
+function parseRows(rows: unknown[], order: number[], benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
+	if (!rows.length || benefit.expiresAt <= now) return;
 	const grants: Grant[] = [];
 	const candidates: Grant[] = [];
 	let incomplete = false;
 	const benefitDay = date.format(benefit.expiresAt);
 	const today = date.format(now);
-	for (const row of rows.slice(header + 1)) {
-		if (!row.trim()) continue;
-		const fields = row.trim().match(grantRow);
-		if (!fields) return;
-		const [, status, remaining, issued, end] = fields;
-		const cents = money(remaining);
-		const issuedCents = money(issued);
-		if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(issuedCents) || cents > issuedCents) {
+	for (const row of rows) {
+		if (!Array.isArray(row) || row.length !== columns.length || !row.every(cell => typeof cell === "string")) {
 			incomplete = true;
 			continue;
 		}
+		const [received, status, balance, end] = order.map(i => row[i].trim());
+		const amounts = balance.split("/").map((s: string) => money(s.trim()));
+		const [cents, issuedCents] = amounts;
+		const expiresAt = end === "-" ? null : calendarDay(end);
+		if (!Number.isFinite(calendarDay(received)) ||
+			!["Available", "Inactive", "Expired", "Exhausted", "Used"].includes(status) ||
+			amounts.length !== 2 || !Number.isSafeInteger(cents) || !Number.isSafeInteger(issuedCents) ||
+			cents > issuedCents || (expiresAt !== null && !Number.isFinite(expiresAt))) {
+			incomplete = true;
+			continue;
+		}
+		const expiryDay = expiresAt === null ? "" : date.format(expiresAt);
 		// Platform also labels spent grants Inactive. Keep only zero balances expiring this period.
-		const spent = (status === "Inactive" || status === "Exhausted" || status === "Used") && !cents && end === benefitDay;
+		const spent = (status === "Inactive" || status === "Exhausted" || status === "Used") && !cents && expiryDay === benefitDay;
 		if (!issuedCents || (status !== "Available" && !spent)) continue;
-		const expiresAt = end === "-" ? null : Date.parse(end);
-		if (expiresAt !== null && (!Number.isFinite(expiresAt) || date.format(expiresAt) !== end ||
-			(cents > 0 && expiresAt <= now && end !== today))) {
-			incomplete = true;
+		if (expiresAt !== null && expiresAt <= now && expiryDay !== today) {
+			if (cents > 0) incomplete = true; // "Available" contradicts the past expiry.
 			continue;
 		}
-		if (!cents && expiresAt !== null && expiresAt <= now && end !== benefitDay) continue;
 		const grant: Grant = { cents, issuedCents, expiresAt };
 		if (expiresAt !== null) grant.dateOnly = true;
 		grants.push(grant);
-		if (end === benefitDay && (benefit.periodCents === undefined || issuedCents === benefit.periodCents))
+		if (expiryDay === benefitDay && (benefit.periodCents === undefined || issuedCents === benefit.periodCents))
 			candidates.push(grant);
 	}
-	// Only a uniquely matched subscription grant has a time of day.
-	if (candidates.length === 1) {
+	// An unverified row could be a second period candidate. Keep date-only
+	// expiry rather than assigning the subscription's time to the wrong grant.
+	if (!incomplete && candidates.length === 1) {
 		candidates[0].expiresAt = benefit.expiresAt;
 		delete candidates[0].dateOnly;
 	}
@@ -142,6 +189,6 @@ export function decodeCredits(account: string, benefit: ApiBenefit, json: string
 	return benefit;
 }
 
-export async function saveCredits(account: string, benefit: ApiBenefit, snapshot: CreditSnapshot) {
-	await writePrivate(file(), JSON.stringify({ key: creditKey(account, benefit), manual: true, ...snapshot }));
+export async function saveCredits(account: string, benefit: ApiBenefit, snapshot: CreditSnapshot, verify?: () => Promise<void>) {
+	await writePrivate(file(), JSON.stringify({ key: creditKey(account, benefit), manual: true, ...snapshot }), verify);
 }

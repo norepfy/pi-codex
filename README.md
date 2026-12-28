@@ -45,9 +45,9 @@ Quota, resets, speed settings and manual `Import table` work on their own. For a
 
 Pi Browse closes its temporary tab after each check unless it is no longer safe to do so. If you switch to the tab, it stays yours. The check can continue once in a new background tab without waiting for you to close yours.
 
-Codex discovers a reader afresh via `pi.events` (`openai:platform-grants:v1`). Only a callback is broadcast. The linked organization and rendered table are exchanged privately; Codex verifies the organization and parses the USD amounts. With no reader or multiple readers, no browser request is made. Enable just one trusted reader and run `/reload`; installed files alone are not used.
+Codex discovers a reader afresh via `pi.events` (`openai:platform-grants:v2`). Only a callback is broadcast. The linked organization and rendered table are exchanged privately; Codex verifies the organization and parses the USD amounts. With no reader or multiple readers, no browser request is made. Enable just one trusted reader and run `/reload`; installed files alone are not used.
 
-A grant with an inconsistent amount or expiry is excluded, as is a grant expiring today without a known time. The subscription's exact expiry applies only to a unique matching grant. `≥$50` means at least $50 is verified; `Credit ?` means no positive amount could be verified. Neither is a confirmed zero.
+A grant with an unknown state or an inconsistent amount or expiry is excluded, as is a grant expiring today without a known time. The subscription's exact expiry applies only to a unique matching grant. `≥$50` means at least $50 is verified; `Credit ?` means no positive amount could be verified. Neither is a confirmed zero.
 
 Once Chrome confirms the current grant is spent and the organization has zero balance, the bar hides it and pauses automatic checks until a new benefit period (a Codex reset does not trigger a re-check). After a top-up, run `/codex` or `/codex credits` → `Check balance`.
 
