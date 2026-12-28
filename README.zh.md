@@ -47,6 +47,8 @@ pi install npm:pi-buff-codex
 
 Codex 每次查询前通过 `pi.events`（`openai:platform-grants:v1`）发现读取能力，事件只广播回调。关联组织和渲染后的表格通过私下调用传递，由 Codex 核对组织并解析美元金额。没有或有多个提供方时不会请求浏览器。请只启用一个可信读取扩展并执行 `/reload`；仅在磁盘上安装不会生效。
 
+今天到期但没有准确到期时间的赠额不计入可用余额。`≥$50` 表示已核实至少还有 50 美元，`Credit ?` 表示无法核实正余额，两者都不代表余额为零。
+
 当 Chrome 确认本期赠送额度已用完且组织余额为零时，额度栏会隐藏余额并暂停自动查询，进入新权益周期后恢复（Codex 重置不会触发查余额）。充值后可运行 `/codex` 或 `/codex credits` → `Check balance` 立即查询。
 
 设置、导入的余额和快照存放在 Pi agent 目录的 `codex/` 下。`credits-connection` 在连接时记录账号与组织的短摘要，断开后只保留一个随机撤权标记，不保存 Chrome 凭据。

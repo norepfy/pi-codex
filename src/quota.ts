@@ -217,13 +217,17 @@ const shortUsd = (cents: number) => usd(cents).replace(/\.00$/, "");
 function creditTotals(credits: ApiCredits, now: number) {
 	const { snapshot, expiresAt } = credits;
 	if (!snapshot) return { total: 0, issued: 0, next: expiresAt, expiring: 0 };
+	// A date without a time gives a lower bound on that day, even for a
+	// snapshot fetched before midnight. Do not present a partial sum as zero.
+	const uncertain = snapshot.grants.some(g => g.dateOnly && g.cents > 0 && g.expiresAt !== null
+		&& new Date(g.expiresAt).toDateString() === new Date(now).toDateString());
 	const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
 	const total = active.reduce((sum, g) => sum + g.cents, 0);
 	const issued = active.reduce((sum, g) => sum + g.issuedCents, 0);
 	// With nothing left at risk, count down the benefit period, not an unrelated spent grant.
 	const next = total ? Math.min(...active.filter(g => g.cents > 0).map(g => g.expiresAt ?? Infinity)) : expiresAt;
 	const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
-	return { total, issued, next, expiring };
+	return { total, issued, next, expiring, uncertain };
 }
 
 /** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
@@ -231,7 +235,13 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 	const { snapshot, expiresAt } = credits;
 	if (expiresAt <= now) return textSegment("Credit expired", "error");
 	if (credits.stale && mode !== "details") return textSegment("Credit ?", "warning");
-	const { total, issued, next, expiring } = creditTotals(credits, now);
+	const { total, issued, next, expiring, uncertain } = creditTotals(credits, now);
+	if (uncertain && snapshot) {
+		if (mode !== "details") return textSegment(total ? "≥" + shortUsd(total) : "Credit ?", "warning");
+		const known = total ? "≥" + usd(total) : "?";
+		const time = localDay(snapshot.checkedAt) + " " + localTime(snapshot.checkedAt);
+		return textSegment(`API credits ${known} as of ${time} (expiry time unknown${credits.stale ? "; stale" : ""})`, "warning");
+	}
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
 	const partial = Number.isFinite(next) && expiring < total;
@@ -265,8 +275,8 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 }
 
 function isExhausted(credits: ApiCredits, now: number): boolean {
-	return Boolean(credits.snapshot && !credits.stale && credits.expiresAt > now
-		&& creditTotals(credits, now).total === 0);
+	const { total, uncertain } = creditTotals(credits, now);
+	return Boolean(credits.snapshot && !credits.stale && credits.expiresAt > now && !uncertain && total === 0);
 }
 
 function segmentsFor(view: QuotaView, periods: RateLimitWindow[], detail: Detail, now: number, gradientTitle?: string): Segment[] {

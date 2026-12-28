@@ -47,6 +47,8 @@ Pi Browse closes its temporary tab after each check unless it is no longer safe 
 
 Codex discovers a reader afresh via `pi.events` (`openai:platform-grants:v1`). Only a callback is broadcast. The linked organization and rendered table are exchanged privately; Codex verifies the organization and parses the USD amounts. With no reader or multiple readers, no browser request is made. Enable just one trusted reader and run `/reload`; installed files alone are not used.
 
+If a grant expires today and only the date is known, its amount is excluded. `≥$50` means at least $50 is verified; `Credit ?` means no positive amount could be verified. Neither is a confirmed zero.
+
 Once Chrome confirms the current grant is spent and the organization has zero balance, the bar hides it and pauses automatic checks until a new benefit period (a Codex reset does not trigger a re-check). After a top-up, run `/codex` or `/codex credits` → `Check balance`.
 
 Settings, imported credits, and snapshots live in `codex/` under the Pi agent directory. `credits-connection` holds a short account and organization fingerprint when connected, or a random revocation marker after disconnection. It never contains Chrome credentials.

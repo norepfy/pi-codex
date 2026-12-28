@@ -12,6 +12,7 @@ interface Grant {
 	cents: number;
 	issuedCents: number;
 	expiresAt: number | null;
+	dateOnly?: true;
 }
 
 export interface ApiCredits extends ApiBenefit {
@@ -70,6 +71,7 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 	if (header < 0 || header === rows.length - 1 || benefit.expiresAt <= now) return;
 	const grants: Grant[] = [];
 	const benefitDay = date.format(benefit.expiresAt);
+	const today = date.format(now);
 	for (const row of rows.slice(header + 1)) {
 		if (!row.trim()) continue;
 		const fields = row.trim().match(grantRow);
@@ -84,8 +86,9 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 		// Other grants have only a calendar date. Stop counting them at the start of that day.
 		const expiresAt = end === "-" ? null : end === benefitDay ? benefit.expiresAt : Date.parse(end);
 		if (!cents && expiresAt !== null && expiresAt <= now) continue;
-		if (expiresAt !== null && (!Number.isFinite(expiresAt) || date.format(expiresAt) !== end || expiresAt <= now)) return;
-		grants.push({ cents, issuedCents, expiresAt });
+		if (expiresAt !== null && (!Number.isFinite(expiresAt) || date.format(expiresAt) !== end ||
+			(expiresAt <= now && end !== today))) return;
+		grants.push({ cents, issuedCents, expiresAt, ...(expiresAt !== null && end !== benefitDay ? { dateOnly: true } : {}) });
 	}
 	return grants;
 }
@@ -105,6 +108,7 @@ export function decodeCredits(account: string, benefit: ApiBenefit, json: string
 		if (saved.manual === true && saved.key === creditKey(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
 			&& Array.isArray(saved.grants) && saved.grants.every((g: Grant) => Number.isSafeInteger(g.cents)
 				&& g.cents >= 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt))
+				&& (g.dateOnly === undefined || g.dateOnly === true)
 				&& Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents)) {
 			const stale = Date.now() - saved.checkedAt > 5 * 60_000;
 			return { ...benefit, stale, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt } };
