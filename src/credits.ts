@@ -15,16 +15,22 @@ interface Grant {
 	dateOnly?: true;
 }
 
+interface CreditSnapshot {
+	checkedAt: number;
+	grants: Grant[];
+	incomplete?: true;
+}
+
 export interface ApiCredits extends ApiBenefit {
 	stale?: boolean;
 	verified?: boolean;
-	snapshot?: { checkedAt: number; grants: Grant[] };
+	snapshot?: CreditSnapshot;
 }
 
 /** A new period can appear before its grant posts. Require a matching grant, not just a zero sum. */
 export function verifiedSpent(credits: ApiCredits): boolean {
 	const grants = credits.snapshot?.grants;
-	return credits.verified === true && !credits.stale && Array.isArray(grants)
+	return credits.verified === true && !credits.stale && !credits.snapshot?.incomplete && Array.isArray(grants)
 		&& grants.every(g => g?.cents === 0)
 		&& grants.some(g => g.expiresAt === credits.expiresAt && g.issuedCents > 0
 			&& (credits.periodCents === undefined || g.issuedCents === credits.periodCents));
@@ -59,17 +65,20 @@ export async function linkedBenefit(account: string, get: (path: string) => Prom
 }
 
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-const money = (text: string) => Number(text.replace(/[,.$A-Z]/g, ""));
-const dollars = String.raw`(?:US)?\$(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}`;
-const day = String.raw`[A-Z][a-z]{2} \d{1,2}, \d{4}`;
-const grantRow = new RegExp(String.raw`^${day}\s+(Available|Inactive|Expired|Exhausted|Used)\s+(${dollars})\s*/\s*(${dollars})\s+(-|${day})$`);
+const dollars = /^(?:US)?\$(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/;
+const money = (text: string) => dollars.test(text) ? Number(text.replace(/[,.$A-Z]/g, "")) : NaN;
+// Keep table boundaries strict. A complete row with an unverifiable amount
+// or expiry affects the total, not the other independently verifiable rows.
+const grantRow = /^[A-Z][a-z]{2} \d{1,2}, \d{4}\s+(Available|Inactive|Expired|Exhausted|Used)\s+(\S+?)\s*\/\s*(\S+)\s+(.+)$/;
 
 /** Only accept the Credit Grants table, never its page-wide spent / issued summary. */
-export function parseGrants(text: string, benefit: ApiBenefit, now: number): Grant[] | undefined {
+export function parseGrants(text: string, benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
 	const rows = text.trim().split(/\r?\n/);
 	const header = rows.findIndex(row => /^Received\s+State\s+Balance\s+Expires$/i.test(row.trim()));
 	if (header < 0 || header === rows.length - 1 || benefit.expiresAt <= now) return;
 	const grants: Grant[] = [];
+	const candidates: Grant[] = [];
+	let incomplete = false;
 	const benefitDay = date.format(benefit.expiresAt);
 	const today = date.format(now);
 	for (const row of rows.slice(header + 1)) {
@@ -79,18 +88,33 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 		const [, status, remaining, issued, end] = fields;
 		const cents = money(remaining);
 		const issuedCents = money(issued);
-		if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(issuedCents) || cents > issuedCents) return;
+		if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(issuedCents) || cents > issuedCents) {
+			incomplete = true;
+			continue;
+		}
 		// Platform also labels spent grants Inactive. Keep only zero balances expiring this period.
 		const spent = (status === "Inactive" || status === "Exhausted" || status === "Used") && !cents && end === benefitDay;
 		if (!issuedCents || (status !== "Available" && !spent)) continue;
-		// Other grants have only a calendar date. Stop counting them at the start of that day.
-		const expiresAt = end === "-" ? null : end === benefitDay ? benefit.expiresAt : Date.parse(end);
-		if (!cents && expiresAt !== null && expiresAt <= now) continue;
+		const expiresAt = end === "-" ? null : Date.parse(end);
 		if (expiresAt !== null && (!Number.isFinite(expiresAt) || date.format(expiresAt) !== end ||
-			(expiresAt <= now && end !== today))) return;
-		grants.push({ cents, issuedCents, expiresAt, ...(expiresAt !== null && end !== benefitDay ? { dateOnly: true } : {}) });
+			(cents > 0 && expiresAt <= now && end !== today))) {
+			incomplete = true;
+			continue;
+		}
+		if (!cents && expiresAt !== null && expiresAt <= now && end !== benefitDay) continue;
+		const grant: Grant = { cents, issuedCents, expiresAt };
+		if (expiresAt !== null) grant.dateOnly = true;
+		grants.push(grant);
+		if (end === benefitDay && (benefit.periodCents === undefined || issuedCents === benefit.periodCents))
+			candidates.push(grant);
 	}
-	return grants;
+	// Only a uniquely matched subscription grant has a time of day.
+	if (candidates.length === 1) {
+		candidates[0].expiresAt = benefit.expiresAt;
+		delete candidates[0].dateOnly;
+	}
+	if (incomplete && !grants.length) return;
+	return { checkedAt: now, grants, incomplete: incomplete || undefined };
 }
 
 const file = () => join(codexDir(), "api-credits.json");
@@ -106,17 +130,18 @@ export function decodeCredits(account: string, benefit: ApiBenefit, json: string
 	try {
 		const saved = JSON.parse(json);
 		if (saved.manual === true && saved.key === creditKey(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
+			&& (saved.incomplete === undefined || saved.incomplete === true)
 			&& Array.isArray(saved.grants) && saved.grants.every((g: Grant) => Number.isSafeInteger(g.cents)
 				&& g.cents >= 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt))
 				&& (g.dateOnly === undefined || g.dateOnly === true)
 				&& Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents)) {
 			const stale = Date.now() - saved.checkedAt > 5 * 60_000;
-			return { ...benefit, stale, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt } };
+			return { ...benefit, stale, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt, incomplete: saved.incomplete } };
 		}
 	} catch { /* No matching import. */ }
 	return benefit;
 }
 
-export async function saveCredits(account: string, benefit: ApiBenefit, grants: Grant[], checkedAt = Date.now()) {
-	await writePrivate(file(), JSON.stringify({ key: creditKey(account, benefit), manual: true, checkedAt, grants }));
+export async function saveCredits(account: string, benefit: ApiBenefit, snapshot: CreditSnapshot) {
+	await writePrivate(file(), JSON.stringify({ key: creditKey(account, benefit), manual: true, ...snapshot }));
 }

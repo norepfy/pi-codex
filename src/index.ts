@@ -662,13 +662,13 @@ export default function (pi: ExtensionAPI) {
 					notify(url, "info");
 					const input = await ctx.ui.editor("Paste Credit Grants table including header (not an API key)");
 					if (closed || !input?.trim()) return;
-					const grants = parseGrants(input, benefit, Date.now());
-					if (!grants) {
+					const snapshot = parseGrants(input, benefit, Date.now());
+					if (!snapshot) {
 						notify("Could not verify the USD table. Copy from Received through the last row.", "warning");
 						return;
 					}
 					try {
-						await saveCredits(account, benefit, grants);
+						await saveCredits(account, benefit, snapshot);
 					} catch {
 						notify("Could not save the API credit snapshot.", "error");
 						return;

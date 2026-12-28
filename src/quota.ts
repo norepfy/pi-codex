@@ -219,7 +219,7 @@ function creditTotals(credits: ApiCredits, now: number) {
 	if (!snapshot) return { total: 0, issued: 0, next: expiresAt, expiring: 0 };
 	// A date without a time gives a lower bound on that day, even for a
 	// snapshot fetched before midnight. Do not present a partial sum as zero.
-	const uncertain = snapshot.grants.some(g => g.dateOnly && g.cents > 0 && g.expiresAt !== null
+	const uncertain = snapshot.incomplete || snapshot.grants.some(g => g.dateOnly && g.cents > 0 && g.expiresAt !== null
 		&& new Date(g.expiresAt).toDateString() === new Date(now).toDateString());
 	const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
 	const total = active.reduce((sum, g) => sum + g.cents, 0);
@@ -240,7 +240,8 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 		if (mode !== "details") return textSegment(total ? "≥" + shortUsd(total) : "Credit ?", "warning");
 		const known = total ? "≥" + usd(total) : "?";
 		const time = localDay(snapshot.checkedAt) + " " + localTime(snapshot.checkedAt);
-		return textSegment(`API credits ${known} as of ${time} (expiry time unknown${credits.stale ? "; stale" : ""})`, "warning");
+		const reason = snapshot.incomplete ? "some grants unverified" : "expiry time unknown";
+		return textSegment(`API credits ${known} as of ${time} (${reason}${credits.stale ? "; stale" : ""})`, "warning");
 	}
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";

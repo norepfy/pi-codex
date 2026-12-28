@@ -57,9 +57,9 @@ async function observe(access: Access, benefit: ApiBenefit, revision: string): P
 	await verify(access, revision);
 	if (result?.org !== benefit.org) throw Object.assign(Error(), {code:"organization"});
 	const checkedAt = Date.now();
-	const grants = typeof result.table === "string" && parseGrants(result.table, benefit, checkedAt);
-	if (!grants) throw Object.assign(Error(), {code:"unverified"});
-	return { ...benefit, snapshot: { checkedAt, grants }, verified: true };
+	const snapshot = typeof result.table === "string" && parseGrants(result.table, benefit, checkedAt);
+	if (!snapshot) throw Object.assign(Error(), {code:"unverified"});
+	return { ...benefit, snapshot, verified: true };
 }
 
 export async function connectCredits(access: Access, account: string, benefit: ApiBenefit, revision: string) {
