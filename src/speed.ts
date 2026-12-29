@@ -24,12 +24,12 @@ export function serviceTier(speed: Speed, model: ExtensionContext["model"], id =
 	return fast.has(base) ? "priority" : undefined;
 }
 
-async function readSpeed(file: string): Promise<Speed> {
+async function readSpeed(file: string): Promise<Speed | undefined> {
 	try {
 		const settings = JSON.parse(await readFile(file, "utf8"));
-		return speeds.find(speed => speed === settings?.speed) ?? "Standard";
-	} catch {
-		return "Standard";
+		return speeds.find(speed => speed === settings?.speed);
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? "Standard" : undefined;
 	}
 }
 
@@ -39,6 +39,7 @@ export function speedSettings() {
 	let onChange: ((speed: Speed) => void) | undefined;
 	let pending: Promise<void> | undefined;
 	let dirty = false;
+	let current: Speed | undefined;
 
 	// Startup, local writes and file events can overlap. Publish only the latest read.
 	function reload() {
@@ -48,7 +49,10 @@ export function speedSettings() {
 				while (dirty) {
 					dirty = false;
 					const speed = await readSpeed(file);
-					if (!dirty) onChange?.(speed);
+					if (!dirty) {
+						current = speed;
+						onChange?.(speed ?? "Standard");
+					}
 				}
 			} finally {
 				pending = undefined;
@@ -62,8 +66,9 @@ export function speedSettings() {
 			await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => {});
 		},
 		reload,
-		async save(speed: Speed) {
-			await writePrivate(file, JSON.stringify({ speed }) + "\n");
+		current: () => current,
+		async save(speed: Speed, check: () => Promise<void>) {
+			await writePrivate(file, JSON.stringify({ speed }) + "\n", check);
 			await reload();
 		},
 		close() {

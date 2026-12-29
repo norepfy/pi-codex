@@ -39,6 +39,33 @@ pi install npm:pi-buff-codex
 - **兑换重置卡**前会二次确认，**默认选项是取消**，因为兑换会永久消耗该卡。兑换后额度立即恢复，但不会推迟原来的周重置时间（`Week` 倒计时会如实反映）。返回 `nothing_to_reset` 表示当前额度未受限，不会消耗重置卡。重置卡在发放 30 天后过期。
 - **Fast 和 Ultrafast** 可能消耗更多额度或产生更高 API 费用，实际权限取决于套餐或工作区。切档只影响后续请求，不中断正在进行的请求。Fast 显示渐变色 `Codex`，Ultrafast 显示渐变色 `Codex✦`。切到不支持所选档位或未知的模型时，临时使用 Standard，切回支持的模型后自动恢复。
 
+## 只读查询与组合
+
+直接问「现在 Codex 还剩多少 token？」即可。只读工具 `codex_status` 读取当前账号的共享快照（通常在一分钟内）。官方窗口只提供比例，不提供精确 token 数。额度、实际可用卡、第三方预告和关联组织余额分别标注来源和时间。未知不等于零。查询不新增 Chrome 授权、不切档、不兑换。
+
+启动时已启用 Codemode，只列出简短的 `codex` 命名空间，按需发现工具，无需开启 `tool_search`。否则直接注册工具。
+
+| 对模型说 | 模型工具 | 可配置动作（也可不经模型） |
+| --- | --- | --- |
+| 查额度或 API 余额 | `codex_status` · `quota` 或 `credits` | `codex.quota` / `codex.credits` |
+| Fast 开着吗？ | `codex_status` · `speed` | `codex.fast` 选择前显示状态 |
+| 开启 Fast / 关闭 Fast | `codex_fast` · `Fast` / `Standard` | `codex.fast` |
+| 帮我用一张重置卡 | `codex_reset` 发起本人交互 | `codex.reset` |
+
+Standard 和 Fast 按目标直接设置，重复请求不反转，不追加确认。Ultrafast 仍须本人确认。结果区分已保存偏好和当前模型请求实际使用的档位，不保证上游计费结果。重置必须由本人在原界面选择和确认。受管会话中的模型必须通过宿主已授权的对应动作调用，不能回退使用工作会话本机凭据。Chrome 授权、连接管理和手工导入仍是本机设置，不对外提供。
+
+其他本机扩展可通过 Pi 事件总线查询：
+
+```ts
+const offers = [];
+pi.events.emit("pi:command:v1", { name: "codex.quota", offer: fn => offers.push(fn) });
+if (offers.length === 1) console.log(await offers[0]({}));
+```
+
+`codex.fast` 用 `flow.model()` 读取宿主的当前模型，用 `flow.select()` 显示菜单。`codex.credits` 只返回余额。两种查询均可传入 `{ account }`，限定本机 `/codex` 显示的 16 位账号指纹。单独的交互操作 `codex.reset` 必须绑定指纹，由可信入口为本人提供 `signal`、`check()`、`select(title, options)` 和 `confirm(title, details)`，见[配置示例](https://github.com/norepfy/pi-buff/blob/main/README.zh.md#组合示例不经过模型在飞书查-codex-额度)。这是进程内可信代码之间的回调，不是远程接口或模型工具。不可让模型代替本人决定。
+
+本机菜单继续可用。两种入口都会复核账号和所选卡，提交后重新读取额度和余卡。私有的 `codex/redemptions/` 目录按卡记录尝试，避免重启后重复消费。丢失响应或核验结果矛盾不算成功，先查看账号，未查明结果的卡会保持锁定。
+
 ## API Credits（可选）
 
 套餐额度、重置卡、速度设置和手动导入（`Import table`）均可独立使用。自动查余额需在同一 Pi 会话中启用一个兼容的读取扩展，例如最新版 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 并选中关联组织后，选择 `/codex credits` → `Connect Chrome`，即可授权在非活动标签页中定期只读查询当前账号与组织的余额。连接或手动查余额期间，再次打开 `/codex credits` 选择 `Cancel check`，只取消这次请求。选择 `Disconnect Chrome` 则在所有会话撤权，之前排队的连接请求也不会重新授权。

@@ -8,13 +8,15 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { modelTools } from "./tools.ts";
+import { quotaReport, creditReport } from "./report.ts";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { browserWarning, connectCredits, creditConnection, creditIdentity, disconnectCredits, refreshCredits } from "./chrome.ts";
 import { linkedBenefit, parseGrants, saveCredits, verifiedSpent } from "./credits.ts";
-import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
+import { apiSegment, formatDuration, windows, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
 import { accountKey, agentDir, codexDir, sharedRefresh, watchFiles } from "./shared.ts";
@@ -36,7 +38,7 @@ interface CodexAuth {
 	expires?: number;
 }
 
-const quotaKey = (auth: CodexAuth) => accountKey(`balance-v4\n${auth.accountId ?? ""}\n${auth.access}`);
+const quotaKey = (auth: CodexAuth) => accountKey(`balance-v5\n${auth.accountId ?? ""}\n${auth.access}`);
 
 /** HTTP rejection from the backend, kept structured so callers do not have to parse error text. */
 class HttpError extends Error {
@@ -123,6 +125,7 @@ async function api<T>(auth: CodexAuth, path: string, init?: RequestInit): Promis
 	if (auth.accountId) headers["ChatGPT-Account-Id"] = auth.accountId;
 
 	const response = await fetch(`${BACKEND}${path}`, {
+		redirect: "error",
 		...init,
 		headers,
 		signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -142,7 +145,8 @@ async function api<T>(auth: CodexAuth, path: string, init?: RequestInit): Promis
 async function availableResets(auth: CodexAuth, signal?: AbortSignal) {
 	const result = await api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits", { signal });
 	if (!Array.isArray(result?.credits)) throw new Error("Reset credits unavailable.");
-	return result.credits.filter(credit => credit.status === "available");
+	const now = Date.now();
+	return result.credits.filter(credit => credit.status === "available" && expiryMs(credit) > now);
 }
 
 function expiryMs(credit: ResetCredit): number {
@@ -162,6 +166,31 @@ function soonestFirst(credits: ResetCredit[]): ResetCredit[] {
 	const alreadySorted = credits.every((credit, i) => i === 0 || expiryMs(credits[i - 1]) <= expiryMs(credit));
 	return alreadySorted ? credits : [...credits].sort((a, b) => expiryMs(a) - expiryMs(b));
 }
+
+interface Interaction {
+	signal: AbortSignal;
+	account?: string;
+	input?: string;
+	committed?(): void;
+	model?(): Promise<{ provider: string; id: string } | undefined>;
+	check(): Promise<void>;
+	select(title: string, options: string[]): Promise<number>;
+	confirm(title: string, details: string): Promise<void>;
+}
+interface CommandRequest {
+	name: string;
+	offer(handler: (flow: Interaction) => Promise<string>, options: { model: true }): void;
+}
+
+function identity(auth: CodexAuth) {
+	const claim = accessAccountId(auth.access);
+	return claim && auth.accountId && claim !== auth.accountId ? undefined : auth.accountId || claim;
+}
+
+const loginExpired = "login expired — /login";
+const unauthorizedLogin = "HTTP 401: " + loginExpired;
+const accountChanged = "Account changed or unavailable. Cancelled without using a reset. Run /codex reset to select again.";
+const uncertain = "Reset outcome unknown. The card may have been used. Check limits and remaining resets before redeeming another.";
 
 export default function (pi: ExtensionAPI) {
 	const lifetime = new AbortController();
@@ -201,7 +230,7 @@ export default function (pi: ExtensionAPI) {
 
 	/** The plan line below the editor; hidden while pi is not logged in to ChatGPT. */
 	const render = (ctx: ExtensionContext, show: boolean) => {
-		if (closed) return;
+		if (closed || !ctx.hasUI) return;
 		if (!show) {
 			ctx.ui.setWidget(WIDGET_KEY, undefined);
 			return;
@@ -224,7 +253,10 @@ export default function (pi: ExtensionAPI) {
 			// Keep idle countdowns current without fetching usage or duplicating the animation loop.
 			let tick: ReturnType<typeof setTimeout> | undefined;
 			// Never display a manual snapshot as an automatic reading.
-			const visible = view.apiCredits?.verified && !view.apiCredits.stale ? view : { ...view, apiCredits: undefined };
+			const visible = { ...view };
+			if (!visible.apiCredits?.verified || visible.apiCredits.stale) visible.apiCredits = undefined;
+			// Keep the widget compact; the full cause belongs in the query and reset reports.
+			if (visible.error) visible.error = visible.error === unauthorizedLogin ? loginExpired : "unavailable";
 			const credits = visible.apiCredits;
 			const deadline = credits?.snapshot && !verifiedSpent(credits)
 				? Math.min(credits.expiresAt, credits.snapshot.checkedAt + 6 * 60_000) : credits?.expiresAt;
@@ -293,6 +325,7 @@ export default function (pi: ExtensionAPI) {
 				[usage, credits] = await Promise.allSettled(requests());
 			}
 		}
+		const checkedAt = Date.now();
 		let apiCredits: QuotaView["apiCredits"];
 		if (auth.accountId && usage.status === "fulfilled" && usage.value?.account_id === auth.accountId) {
 			const signal = AbortSignal.any([deadline, AbortSignal.timeout(5_000)]);
@@ -327,7 +360,12 @@ export default function (pi: ExtensionAPI) {
 		lifetime.signal.throwIfAborted();
 		const available = credits.status === "fulfilled" ? credits.value : undefined;
 		return { key: quotaKey(auth), renewedFrom, view: {
-			apiCredits,
+			apiCredits, checkedAt,
+			cardKeys: available?.every(card => typeof card.id === "string" && card.id) ? available.map(card => accountKey(card.id)) : undefined,
+			cardExpiries: available && soonestFirst(available).map(card => Number.isFinite(expiryMs(card)) ? expiryMs(card) : null),
+			cardError: credits.status === "rejected" ? shortError(credits.reason) : undefined,
+			announcements: calendar.status === "fulfilled" ? calendar.value.view?.announcements : previous.announcements,
+			calendarAt: calendar.status === "fulfilled" ? calendar.value.view?.checkedAt : previous.calendarAt,
 			usage: usage.status === "fulfilled" ? usage.value : previous.usage,
 			resets: available?.length,
 			resetExpiresAt: available?.length ? Math.min(...available.map(expiryMs)) : undefined,
@@ -454,7 +492,238 @@ export default function (pi: ExtensionAPI) {
 		refreshTimer = undefined;
 	};
 
+	// A chat may use a different model from the listener. Resolve it again before writing.
+	const changeSpeed = async (ctx: ExtensionContext, input?: string, flow?: Interaction, signal?: AbortSignal): Promise<string> => {
+		const live = AbortSignal.any([lifetime.signal, ...[flow?.signal, signal].filter((s): s is AbortSignal => !!s)]);
+		const modelNow = async () => {
+			if (!flow?.model) return ctx.model;
+			const spec = await flow.model();
+			if (!spec) return;
+			return ctx.modelRegistry.find(spec.provider, spec.id);
+		};
+		const check = async () => {
+			if (flow?.account) {
+				const login = await readAuth().catch(() => undefined);
+				const id = login && identity(login);
+				if (!id || accountKey(id) !== flow.account) throw Error("Account changed.");
+			}
+			await flow?.check();
+			live.throwIfAborted();
+		};
+		const describe = (saved: Speed, model: ExtensionContext["model"]) => {
+			const current = serviceTier(saved, model) ? saved : "Standard";
+			return `Codex speed · ${model ? model.provider + "/" + model.id : "no verified model"} · current: ${current}; saved: ${saved}. ` +
+				"Applies to subsequent requests in all sessions sharing these settings. Unsupported models use Standard. " +
+				"Fast and Ultrafast may cost more and require plan access.";
+		};
+		const model = await modelNow();
+		await settings.reload();
+		try { await check(); }
+		catch { return "Account or permission changed. No changes made."; }
+		const saved = settings.current();
+		const status = saved ? describe(saved, model) : "Cannot verify saved Codex speed. Using Standard. Check settings.json.";
+		if (input === "speed") return status;
+		let choice = input;
+		if (choice === undefined) {
+			const options = [...speeds].filter(s => s !== saved)
+				.map(s => s === "Standard" || serviceTier(s, model) ? s : `${s} (unavailable)`);
+			options.unshift(!saved ? "Keep current settings" : saved === "Standard" || serviceTier(saved, model) ? saved : `${saved} (unavailable)`);
+			choice = flow ? options[await flow.select(status, options)] : await ctx.ui.select(status, options, { signal: live });
+			if (!choice || choice === options[0])
+				return "No changes made. " + await changeSpeed(ctx, "speed", flow, signal);
+		}
+		if (!saved && choice !== "Standard") return status;
+		const next = speeds.find(s => s === choice);
+		if (!next || (next !== "Standard" && !serviceTier(next, model)))
+			return "Requested speed unavailable. No changes made. " + status;
+		if (next === "Ultrafast" && next !== saved) {
+			const title = "Enable Ultrafast for all sessions sharing these settings?";
+			if (flow) await flow.confirm(title, status);
+			else if (!ctx.hasUI || await ctx.ui.select(title + " It may cost more.", ["Cancel", "Confirm"],
+				{ signal: live, blockedKind: "permission" }) !== "Confirm")
+				return "Ultrafast requires explicit confirmation. No changes made.";
+		}
+		try {
+			if (next !== saved) {
+				await settings.save(next, async () => {
+					const current = await modelNow();
+					if (next !== "Standard" && !serviceTier(next, current)) throw Error("Model changed.");
+					await check();
+				});
+				flow?.committed?.();
+			}
+			const current = await modelNow();
+			await settings.reload();
+			const actual = settings.current();
+			if (!actual) return "Cannot verify saved Codex speed. Check settings.json.";
+			return (actual !== next ? "Saved speed differs from request. " : "") + describe(actual, current);
+		} catch {
+			return "Could not save or verify Codex speed. Check model support, permissions and current settings.";
+		}
+	};
+
+	let unregister: (() => void) | undefined;
+
+	const query = async (ctx: ExtensionContext, creditsOnly = false, binding?: string) => {
+		const initial = await readAuth().catch(() => undefined);
+		if (!initial) return "Not logged in to Codex. Run /login.";
+		const account = identity(initial);
+		if (!account || (binding && binding !== accountKey(account))) return "Codex account does not match or cannot be verified.";
+		const auth = await resolveAuth(ctx.modelRegistry).catch(() => undefined);
+		if (!auth || identity(auth) !== account) return "Codex account changed. Query cancelled.";
+		try {
+			await refresh(ctx, "turn", () => resolveAuth(ctx.modelRegistry));
+			const [current, connection] = await Promise.all([readAuth(), creditConnection()]);
+			if (closed || !hasLogin || identity(current) !== account || source?.login !== quotaKey(current)
+				|| (source.key !== quotaKey(auth) && source.key !== quotaKey(current))
+				|| (view.usage?.account_id && view.usage.account_id !== account))
+				return "Codex account changed or could not be verified.";
+			const data = withoutDisconnectedBalance(view, connection.id);
+			const credits = creditReport(data);
+			if (creditsOnly) return data.error ? "Codex limits unavailable: " + data.error + ". " + credits : credits;
+			return credits + "\n" + quotaReport(data, accountKey(account).slice(0, 8));
+		} catch {
+			return "Codex query failed. Check your login and connection.";
+		}
+	};
+
+	const reset = async (ctx: ExtensionContext, flow?: Interaction, toolSignal?: AbortSignal): Promise<string> => {
+		const auth = await resolveAuth(ctx.modelRegistry).catch(() => undefined);
+		if (!auth || closed) return "Not logged in to Codex. Run /login.";
+		const account = identity(auth);
+		if (flow && (!account || flow.account !== accountKey(account))) return "Owner account binding missing or incorrect. No reset used.";
+		const matches = (other: CodexAuth) => account ? identity(other) === account
+			: !other.accountId && !accessAccountId(other.access) && other.access === auth.access;
+		const loggedIn = () => readAuth().then(matches, () => false);
+		if (!matches(auth) || !await loggedIn()) return accountChanged;
+		const label = accountKey(account || auth.access).slice(0, 8);
+		const signal = AbortSignal.any([lifetime.signal, ...[flow?.signal, toolSignal].filter((s): s is AbortSignal => !!s)]);
+		const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+		const list = async (login: CodexAuth) => soonestFirst(await availableResets(login, deadline()));
+		let cards: ResetCredit[];
+		try { cards = await list(auth); }
+		catch (e) { return "Could not load reset credits: " + shortError(e); }
+		if (!cards.length) return "No reset credits available on this ChatGPT account.";
+		if (signal.aborted || !await loggedIn()) return accountChanged;
+		const expires = (card: ResetCredit) => Number.isFinite(expiryMs(card))
+			? "expires " + (flow ? new Date(expiryMs(card)).toISOString() : formatLocal(expiryMs(card)))
+				+ " (in " + formatDuration(expiryMs(card) - Date.now()) + ")" : "expiry unknown";
+		const options = cards.map(card => (flow ? "Rate limit reset" : card.title?.trim() || "Rate limit reset") + " — " + expires(card));
+		const title = cards.length + " reset(s) available — soonest to expire first";
+		const menu = options.map((option, i) => (i + 1) + ". " + option);
+		const index = flow ? await flow.select(title, options) : menu.indexOf(await ctx.ui.select(title, menu, { signal }) ?? "");
+		const chosen = cards[index];
+		if (!chosen || signal.aborted) return "";
+		if (typeof chosen.id !== "string" || !chosen.id || cards.filter(c => c.id === chosen.id).length !== 1
+			|| (chosen.expires_at != null && !Number.isFinite(expiryMs(chosen)))) return "Cannot verify that card. No reset used.";
+		const confirm = "Account #" + label + ": consume one card to reset Codex rate limits?";
+		if (flow) {
+			await refresh(ctx, "manual");
+			if (signal.aborted || !await loggedIn() || view.error || view.usage?.account_id !== account
+				|| !windows(view.usage).length || !view.cardKeys?.includes(accountKey(chosen.id))
+				|| expiryMs(chosen) <= Date.now()) {
+				const failure = lookupFailure(view) || "Account, quota or selected card unavailable.";
+				return failure + " No reset used.";
+			}
+			await flow.confirm(confirm, "Selected #" + (index + 1) + " — " + expires(chosen) + "\n" + quotaReport(view, label));
+		} else if (await ctx.ui.select(confirm + " " + menu[index], ["Cancel", "Confirm"], { signal }) !== "Confirm") {
+			return "Cancelled. No reset was used.";
+		}
+
+		const current = await resolveAuth(ctx.modelRegistry).catch(() => undefined);
+		if (signal.aborted || !current || !matches(current) || !await loggedIn()) return accountChanged;
+		let latest: ResetCredit[];
+		try { latest = await list(current); }
+		catch (error) { return "Could not recheck selected reset card: " + shortError(error) + ". No reset used."; }
+		const found = latest.filter(c => c.id === chosen.id);
+		if (found.length !== 1 || found[0].expires_at !== chosen.expires_at)
+			return "Selected card changed, expired or unavailable. No reset used.";
+
+		// Reserve the exact card before dispatch, across sessions and restarts. A lost
+		// response must never turn into a second POST with a new request ID.
+		const dir = join(codexDir(), "redemptions");
+		const marker = join(dir, accountKey(JSON.stringify([account ?? auth.access, chosen.id])));
+		const id = randomUUID();
+		try {
+			await mkdir(dir, { recursive: true, mode: 0o700 });
+			await writeFile(marker, id, { flag: "wx", mode: 0o600 });
+		} catch {
+			return "Cannot reserve this card or redemption already attempted. Check the result. Not retried.";
+		}
+		const release = () => unlink(marker).catch(() => {});
+		try {
+			const fresh = await resolveAuth(ctx.modelRegistry).catch(() => undefined);
+			if (!fresh || !matches(fresh) || !await loggedIn()) { await release(); return accountChanged; }
+			await flow?.check();
+			if (signal.aborted || expiryMs(chosen) <= Date.now()) {
+				await release();
+				return accountChanged;
+			}
+		} catch { await release(); return "Cancelled. No reset was used."; }
+
+		let result: ConsumeResponse | undefined;
+		let postError: string | undefined;
+		try {
+			result = await api<ConsumeResponse>(current, "/wham/rate-limit-reset-credits/consume", {
+				method: "POST", headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ redeem_request_id: id, credit_id: chosen.id }),
+			});
+		} catch (error) {
+			postError = shortError(error);
+			if (error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+				await release();
+				const hint = error.status === 403 ? " Check your account access." : "";
+				return "Redemption request rejected: " + postError + ". Card use not confirmed. Check remaining resets before proceeding." + hint;
+			}
+		}
+		switch (result?.code) {
+			case "nothing_to_reset": await release(); return "Nothing to reset — your quota is not limited right now.";
+			case "no_credit": return "That reset is no longer available.";
+			case "already_redeemed": return "That reset was already used.";
+		}
+		const unknown = result?.code === "reset" ? uncertain
+			: uncertain + " Redemption POST: " + (postError ?? "invalid response") + ".";
+		let sameAccount = false;
+		try {
+			await refresh(ctx, "reset", async () => {
+				const latest = await resolveAuth(ctx.modelRegistry);
+				sameAccount = matches(latest);
+				return latest;
+			});
+		} catch (error) { return unknown + " Could not verify limits and remaining resets: " + shortError(error) + "."; }
+		if (!hasLogin || !sameAccount || (view.usage?.account_id && view.usage.account_id !== account) || !await loggedIn())
+			return "Could not verify the original account #" + label + ". " + unknown;
+		const verified = !view.error && view.usage && windows(view.usage).length && view.cardKeys && !view.cardKeys.includes(accountKey(chosen.id))
+			&& (!flow || view.usage.account_id === account);
+		let message = result?.code === "reset" && verified ? "Reset applied." : unknown;
+		if (!verified) {
+			message += "\nCould not verify limits and remaining resets.";
+			if (!view.error && !view.cardError) message += view.cardKeys?.includes(accountKey(chosen.id))
+				? " Selected card still listed." : " Incomplete account, quota or card data.";
+		}
+		return message + "\n" + quotaReport(view, label);
+	};
+
+	const register = modelTools(pi, async (op, ctx, signal) => {
+		if (op === "quota" || op === "credits") return query(ctx, op === "credits");
+		if (op !== "reset") return changeSpeed(ctx, op, undefined, signal);
+		if (!ctx.hasUI) return "No interactive owner interface. No reset used.";
+		return await reset(ctx, undefined, signal) || "Cancelled. No reset used.";
+	});
+
 	pi.on("session_start", async (_event, ctx) => {
+		register();
+		unregister?.();
+		unregister = pi.events.on("pi:command:v1", raw => {
+			const request = raw as CommandRequest;
+			if (request?.name === "codex.quota" || request?.name === "codex.credits") {
+				request.offer(flow => query(ctx, request.name === "codex.credits", flow.account), { model: true });
+			} else if (request?.name === "codex.fast") {
+				request.offer(flow => changeSpeed(ctx, flow.input, flow), { model: true });
+			} else if (request?.name === "codex.reset") {
+				request.offer(flow => reset(ctx, flow), { model: true });
+			}
+		});
 		await settings.start(next => {
 			if (closed || speed === next) return;
 			speed = next;
@@ -497,6 +766,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		closed = true;
+		unregister?.();
 		lifetime.abort();
 		unwatch?.();
 		settings.close();
@@ -526,34 +796,7 @@ export default function (pi: ExtensionAPI) {
 					notify("Choosing a Codex speed needs an interactive session.", "error");
 					return;
 				}
-				const model = ctx.model;
-				// Pi selects the first item. Keep the saved speed even during a temporary fallback.
-				const options = [speed, ...speeds.filter(s => s !== speed)]
-					.map(s => s === "Standard" || serviceTier(s, model) ? s : `${s} (unavailable)`);
-				const active = serviceTier(speed, model) ? speed : "Standard";
-				const status = active === speed ? active : `${active} (saved: ${speed})`;
-				const choice = await ctx.ui.select(`Codex speed · ${model?.id ?? "no model"} · current: ${status}`, options);
-				if (closed || !choice) return;
-				const next = speeds.find(s => s === choice);
-				if (!next) {
-					notify("This speed is unavailable for the selected model. No changes made.", "info");
-					return;
-				}
-				if (next === options[0] || next === speed) return;
-				if (next !== "Standard") {
-					const answer = await ctx.ui.select(
-						`Enable ${next} in all open and future sessions? It may cost more and requires plan access. Unsupported models use Standard.`,
-						["Cancel", "Confirm"],
-					);
-					if (closed || answer !== "Confirm") return;
-				}
-				try {
-					await settings.save(next);
-				} catch (error) {
-					notify(`Could not save Codex speed: ${error instanceof Error ? error.message : String(error)}`, "error");
-					return;
-				}
-				notify(`Codex speed: ${speed}.`, "info");
+				notify(await changeSpeed(ctx), "info");
 				return;
 			}
 
@@ -592,7 +835,7 @@ export default function (pi: ExtensionAPI) {
 					return false;
 				}
 				if (view.error || !view.usage) {
-					notify(`Codex limits: ${view.error ?? "unavailable"}.`, "warning");
+					notify(lookupFailure(view) || "Codex limits unavailable.", "warning");
 					return false;
 				}
 				return true;
@@ -640,9 +883,9 @@ export default function (pi: ExtensionAPI) {
 					const balance = view.apiCredits && (view.apiCredits.verified || action === "Import table")
 						? " " + apiSegment(view.apiCredits, Date.now()).plain : chrome ? " API balance unavailable." : "";
 					if (view.resets === undefined) {
-						notify(`Banked reset count unavailable.${balance}`, "warning");
+						notify((lookupFailure(view) || "Banked reset count unavailable.") + balance, "warning");
 					} else {
-						notify(`Codex${view.usage?.plan_type ? " " + view.usage.plan_type : ""} limits refreshed; ${view.resets} banked reset(s).${balance}`, "info");
+						notify(`Codex${view.usage?.plan_type ? " " + view.usage.plan_type : ""} limits refreshed; ${view.resets} banked reset(s).${balance}${view.usage?.account_id ? " Account #" + accountKey(view.usage.account_id) : ""}`, "info");
 					}
 				};
 				if (chrome) {
@@ -689,124 +932,24 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
-			let auth: CodexAuth;
-			let available: ResetCredit[];
-			try {
-				auth = await resolveAuth(ctx.modelRegistry);
-				if (closed) return;
-				available = soonestFirst(await availableResets(auth));
-			} catch (error) {
-				notify(error instanceof HttpError ? error.message : "Could not load reset credits. Check your Codex login.", "error");
-				return;
-			}
-
-			if (closed) return;
-			if (available.length === 0) {
-				notify("No reset credits available on this ChatGPT account.", "info");
-				return;
-			}
-
-			const now = Date.now();
-			const options = available.map((credit, index) => {
-				const title = credit.title?.trim() || "Rate limit reset";
-				const expires = expiryMs(credit);
-				const when = Number.isFinite(expires)
-					? `expires ${formatLocal(expires)} (in ${formatDuration(expires - now)})`
-					: "no expiry";
-				return `${index + 1}. ${title} — ${when}`;
-			});
-
-			const picked = await ctx.ui.select(
-				`${available.length} reset${available.length === 1 ? "" : "s"} available — soonest to expire first`,
-				options,
-			);
-			if (closed || !picked) return;
-
-			const chosen = available[options.indexOf(picked)];
-			if (!chosen) return;
-
-			const account = auth.accountId || accessAccountId(auth.access);
-			const label = accountKey(account || auth.access).slice(0, 8);
-			// Cancel is listed first so it is the highlighted default.
-			const answer = await ctx.ui.select(
-				`Account #${label}: Redeem "${chosen.title?.trim() || "this reset"}"? This uses it up.`,
-				["Cancel", "Confirm"],
-			);
-			if (closed) return;
-			if (answer !== "Confirm") {
-				notify("Cancelled. No reset was used.", "info");
-				return;
-			}
-
-			// Token renewal is safe only with a stable account ID. Check the file too:
-			// the provider registry can still hold the previous login.
-			const matches = (other: CodexAuth) => {
-				const claim = accessAccountId(other.access);
-				if (claim && other.accountId && claim !== other.accountId) return false;
-				return (other.accountId || claim) === account && (!!account || other.access === auth.access);
-			};
-			const stillLoggedIn = () => readAuth().then(matches, () => false);
-			const current = await resolveAuth(ctx.modelRegistry).catch(() => undefined);
-			if (!current || !matches(current) || !await stillLoggedIn()) {
-				notify("Account changed or unavailable. Cancelled without using a reset. Run /codex reset to select again.", "warning");
-				return;
-			}
-			if (closed) return;
-
-			let result: ConsumeResponse | undefined;
-			try {
-				result = await api<ConsumeResponse>(current, "/wham/rate-limit-reset-credits/consume", {
-					method: "POST",
-					redirect: "error",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ redeem_request_id: randomUUID(), credit_id: chosen.id }),
-				});
-			} catch (error) {
-				if (error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 408) {
-					notify(error.message, "error");
-					return;
-				}
-				// The server may already have spent the card. Never retry the POST.
-			}
-
-			switch (result?.code) {
-				case "nothing_to_reset":
-					notify("Nothing to reset — your quota is not limited right now.", "warning");
-					return;
-				case "no_credit":
-					notify("That reset is no longer available.", "warning");
-					return;
-				case "already_redeemed":
-					notify("That reset was already used.", "warning");
-					return;
-				case "reset":
-					break;
-				default:
-					notify("Reset outcome unknown. The card may have been used. Check limits and remaining resets before redeeming another.", "warning");
-			}
-
-			// Track the actual reading, including a possible credential retry on GET.
-			let sameAccount = false;
-			await refresh(ctx, "reset", async () => {
-				const latest = await resolveAuth(ctx.modelRegistry);
-				sameAccount = matches(latest);
-				return latest;
-			});
-			const reported = view.usage?.account_id;
-			if (!hasLogin || !sameAccount || (reported && reported !== account) || !await stillLoggedIn()) {
-				notify(`Account changed or unavailable. Could not verify the original account #${label}. The reset may have been used. Run /codex there before redeeming another.`, "warning");
-				return;
-			}
-			if (result?.code === "reset") notify("Reset applied.", "info");
-			if (view.error || !view.usage || view.resets === undefined) {
-				notify("Could not verify limits and remaining resets. Run /codex before redeeming another.", "warning");
-			}
+			const message = await reset(ctx);
+			if (message) notify(message, message.startsWith("Reset applied.") ? "info" : "warning");
 		},
 	});
 }
 
+function lookupFailure(view: QuotaView): string {
+	return [
+		view.error && (view.error === "unavailable" ? "Codex limits unavailable." : "Codex limits unavailable: " + view.error + "."),
+		view.cardError && "Banked reset count unavailable: " + view.cardError + ".",
+	].filter(Boolean).join(" ");
+}
+
 function shortError(reason: unknown): string {
-	return reason instanceof HttpError && reason.status === 401
-		? "login expired — /login"
-		: "unavailable";
+	if (reason instanceof HttpError && Number.isInteger(reason.status) && reason.status >= 100 && reason.status <= 599)
+		return reason.status === 401 ? unauthorizedLogin : "HTTP " + reason.status;
+	if (reason instanceof SyntaxError) return "invalid JSON";
+	if (reason instanceof Error && reason.name === "TimeoutError") return "request timed out";
+	if (reason instanceof Error && reason.name === "AbortError") return "request aborted";
+	return "request failed";
 }

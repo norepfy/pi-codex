@@ -22,6 +22,8 @@ const USER_AGENT = "pi-codex";
 export interface CalendarView {
 	/** Earliest announced reset that has not finished yet. */
 	next?: ResetAnnouncement;
+	announcements?: ResetAnnouncement[];
+	checkedAt?: number;
 	/** ETag of the last successful response, for If-None-Match. */
 	etag?: string;
 }
@@ -44,9 +46,13 @@ function timeOf(value: unknown): number | undefined {
  * stricter time in the original post. Confirmed events and stale announcements are ignored.
  */
 export function nextAnnouncement(payload: unknown, now = Date.now()): ResetAnnouncement | undefined {
+	return announcements(payload, now)?.[0];
+}
+
+function announcements(payload: unknown, now: number): ResetAnnouncement[] | undefined {
 	const events = (payload as { events?: unknown } | null)?.events;
 	if (!Array.isArray(events)) return undefined;
-	let next: ResetAnnouncement | undefined;
+	const next: ResetAnnouncement[] = [];
 	for (const event of events as CalendarEvent[]) {
 		if (event?.status !== "announced") continue;
 		let from: number | undefined;
@@ -58,11 +64,9 @@ export function nextAnnouncement(payload: unknown, now = Date.now()): ResetAnnou
 		}
 		if (from === undefined || through === undefined || through < now) continue;
 		const kind: ResetAnnouncement["kind"] = event.type === "reset_credit" ? "card" : "reset";
-		if (!next || from < next.from || (from === next.from && kind === "reset" && next.kind === "card")) {
-			next = { from, through, kind };
-		}
+		next.push({ from, through, kind });
 	}
-	return next;
+	return next.sort((a, b) => a.from - b.from || Number(a.kind === "card") - Number(b.kind === "card"));
 }
 
 /** Retry-After is either a number of seconds or an HTTP date; keep a positive cooldown. */
@@ -92,7 +96,7 @@ export async function fetchCodexCalendar(previous?: CalendarView): Promise<Fetch
 
 	// Keep the old ETag only when the server answers 304; a 200 without an ETag means the old one no longer matches.
 	const etag = response.headers.get("etag") ?? (response.status === 304 ? previous?.etag : undefined);
-	if (response.status === 304) return { view: { next: previous?.next, etag } };
+	if (response.status === 304) return { view: { ...previous, etag, checkedAt: Date.now() } };
 	if (response.status === 429) {
 		const wait = retryAfterMs(response.headers.get("retry-after"), Date.now()) || RATE_LIMIT_RETRY_MS;
 		return { view: previous ?? {}, retryAt: Date.now() + wait };
@@ -105,5 +109,7 @@ export async function fetchCodexCalendar(previous?: CalendarView): Promise<Fetch
 	} catch {
 		return { view: previous ?? {}, retryAt: Date.now() + FAILURE_RETRY_MS };
 	}
-	return { view: { next: nextAnnouncement(payload, Date.now()), etag } };
+	const checkedAt = Date.now();
+	const list = announcements(payload, checkedAt);
+	return { view: { next: list?.[0], announcements: list, checkedAt, etag } };
 }

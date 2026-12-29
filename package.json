@@ -23,7 +23,8 @@
 	},
 	"files": ["src", "CHANGELOG.md", "README.zh.md", "assets"],
 	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*"
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
 	},
 	"pi": {
 		"image": "https://raw.githubusercontent.com/norepfy/pi-buff/cf74a90a539a19be178462eb4ffbb2b61cd3116f/assets/pi-codex.png",

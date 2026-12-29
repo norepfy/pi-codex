@@ -39,6 +39,33 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 - **Redeeming** asks for confirmation with **Cancel as the default** because it spends the reset permanently. It restores quota immediately without delaying the original weekly reset time (`Week` countdown reflects this). `nothing_to_reset` means your quota is not limited and nothing was spent. Banked resets expire 30 days after grant.
 - **Fast and Ultrafast** may consume more credits or increase API charges. Access depends on your plan or workspace. Changes apply to subsequent requests, not those already in progress. The animated label reads `Codex` for Fast and `Codex✦` for Ultrafast. On unsupported or unknown models it uses Standard without changing your preference. Switching back restores your saved speed.
 
+## Read-only queries and integrations
+
+Ask “How much Codex quota do I have left?” The read-only `codex_status` tool reads the current account's shared snapshot (normally up to one minute old). It reports percentages, not exact tokens. The windows, available cards, third-party forecasts and linked organization balance have separate sources and timestamps. Unknown is not zero. A query never enables Chrome access, changes speed or redeems a reset.
+
+When Codemode is active at startup, only a short `codex` namespace is listed. Its tools are discoverable on demand without `tool_search`. Otherwise the tools register directly.
+
+| Ask the model | Tool | Configured action (also works without a model) |
+| --- | --- | --- |
+| How much Codex quota or API credit is left? | `codex_status` · `quota` or `credits` | `codex.quota` / `codex.credits` |
+| Is Fast on? | `codex_status` · `speed` | `codex.fast` shows status before selection |
+| Enable Fast / turn Fast off | `codex_fast` · `Fast` / `Standard` | `codex.fast` |
+| Use a reset card | `codex_reset` starts the owner interaction | `codex.reset` |
+
+Standard and Fast set an explicit target without extra confirmation; repeated requests do not toggle. Ultrafast still requires human confirmation. The result distinguishes saved speed from the tier applied to requests for the current model. It does not verify provider billing. A reset always needs a human choice and confirmation in the original UI. A managed model session needs a matching authorized action through its host, never the worker's local login. Chrome consent, connection management and table imports remain local setup, not exported actions.
+
+Other local extensions can also read via the Pi event bus:
+
+```ts
+const offers = [];
+pi.events.emit("pi:command:v1", { name: "codex.quota", offer: fn => offers.push(fn) });
+if (offers.length === 1) console.log(await offers[0]({}));
+```
+
+`codex.fast` reads the host model with `flow.model()` and uses `flow.select()` for the menu. `codex.credits` returns the balance alone. To pin either query, pass `{ account }` using the 16-character fingerprint shown by local `/codex`. The separate **interactive** action `codex.reset` requires this binding and a trusted adapter implementing `signal`, `check()`, `select(title, options)` and `confirm(title, details)` for the actual owner. See the [configuration example](https://github.com/norepfy/pi-buff#example-check-codex-in-lark-without-a-model). These are trusted in-process callbacks, not a remote or model API. Never replace a human decision with a model response.
+
+The local menu remains available. Both paths recheck the chosen card and account and read limits and inventory again after submission. Private per-card attempt markers in `codex/redemptions/` prevent replay across restarts. A lost response or conflicting reading is not success. Check the account first; a card with an unresolved attempt stays blocked.
+
 ## API credits (optional)
 
 Quota, resets, speed settings and manual `Import table` work on their own. For automatic checks, load one compatible reader such as an up-to-date [pi-browse](https://github.com/norepfy/pi-browse) in the same Pi session. Sign in to OpenAI Platform in Chrome, select the linked organization and choose `/codex credits` → `Connect Chrome`. This allows recurring read-only checks in an inactive tab for this login and organization. During a connection or balance check, reopen `/codex credits` and select `Cancel check` to cancel just that request. `Disconnect Chrome` revokes access across sessions. A connection request queued before you disconnected cannot restore access.

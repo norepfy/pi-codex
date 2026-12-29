@@ -33,6 +33,12 @@ export interface ResetAnnouncement {
 
 export interface QuotaView {
 	usage?: UsageResponse;
+	checkedAt?: number;
+	cardExpiries?: (number | null)[];
+	cardError?: string;
+	cardKeys?: string[];
+	announcements?: ResetAnnouncement[];
+	calendarAt?: number;
 	apiCredits?: ApiCredits;
 	/** Banked resets still available. */
 	resets?: number;
@@ -214,7 +220,7 @@ const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
 const shortUsd = (cents: number) => usd(cents).replace(/\.00$/, "");
 
 /** Sum the same unexpired grants on both sides of the ratio. */
-function creditTotals(credits: ApiCredits, now: number) {
+export function creditTotals(credits: ApiCredits, now: number) {
 	const { snapshot, expiresAt } = credits;
 	if (!snapshot) return { total: 0, issued: 0, next: expiresAt, expiring: 0 };
 	// A date without a time gives a lower bound on that day, even for a
