@@ -17,10 +17,10 @@ Codex │ 5h 2h30m ━━━━━━━━━━┃━━━━━━━ 12% �
 ## Install
 
 ```bash
-pi install npm:pi-buff-codex
+pi install git:github.com/norepfy/pi-codex
 ```
 
-Or from Git: `pi install git:github.com/norepfy/pi-codex`. Use one source (`pibuff` uses Git); before switching, run `pi remove <old-source>` in its original scope.
+This is the Git source used by `pibuff`. The npm alternative (`pi install npm:pi-buff-codex`) at 0.2.15 does not include the model tools and Lark command actions. Use the same source globally and in projects. Before switching, run `pi remove <old-source>` in its original scope.
 
 Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenAI Codex (legacy)**. Without it, the status line stays hidden.
 

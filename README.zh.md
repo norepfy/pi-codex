@@ -17,10 +17,10 @@ Codex │ 5h 2h30m ━━━━━━━━━━┃━━━━━━━ 12% �
 ## 安装
 
 ```bash
-pi install npm:pi-buff-codex
+pi install git:github.com/norepfy/pi-codex
 ```
 
-或使用 Git：`pi install git:github.com/norepfy/pi-codex`。请只选一种来源（`pibuff` 使用 Git）；切换前先在原安装范围执行 `pi remove <旧来源>`。
+以上是 `pibuff` 使用的 Git 来源。npm 版（`pi install npm:pi-buff-codex`）的 0.2.15 不含模型工具和飞书命令动作。全局和项目请用同一来源。切换前先在原安装范围执行 `pi remove <旧来源>`。
 
 需要先通过 **`openai-codex`** 登录 ChatGPT：运行 `/login`，选择 **OpenAI Codex (legacy)**。未登录时额度栏保持隐藏。
 
