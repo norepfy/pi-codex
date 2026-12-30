@@ -41,14 +41,6 @@ function timeOf(value: unknown): number | undefined {
 	return Number.isFinite(ms) ? ms : undefined;
 }
 
-/**
- * Earliest announced reset whose window has not passed yet, preferring AIHOT's estimate over the
- * stricter time in the original post. Confirmed events and stale announcements are ignored.
- */
-export function nextAnnouncement(payload: unknown, now = Date.now()): ResetAnnouncement | undefined {
-	return announcements(payload, now)?.[0];
-}
-
 function announcements(payload: unknown, now: number): ResetAnnouncement[] | undefined {
 	const events = (payload as { events?: unknown } | null)?.events;
 	if (!Array.isArray(events)) return undefined;

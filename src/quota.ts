@@ -60,7 +60,6 @@ export interface Paint {
 }
 
 export const WARNING_AT_MS = 24 * 3600 * 1000;
-export const URGENT_AT_MS = 2 * 3600 * 1000;
 /** Within a day, the reset count is painted with the fast-mode gradient instead of a flat color. */
 export const EMPHASIS_AT_MS = 24 * 3600 * 1000;
 const MIN_BAR = 4;
