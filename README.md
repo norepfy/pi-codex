@@ -20,7 +20,7 @@ Codex │ 5h 2h30m ━━━━━━━━━━┃━━━━━━━ 12% �
 pi install git:github.com/norepfy/pi-codex
 ```
 
-This is the Git source used by `pibuff`. The npm alternative (`pi install npm:pi-buff-codex`) at 0.2.15 does not include the model tools and Lark command actions. Use the same source globally and in projects. Before switching, run `pi remove <old-source>` in its original scope.
+This is the Git source used by `pibuff`. For npm, use `pi install npm:pi-buff-codex` (version 0.3.0 or later). **Choose npm or Git. Do not mix them across global and project installs.** Pi 1.10 and 1.12 treat mixed sources as separate packages in trusted projects, which can cause a missing `/codex` command and duplicate quota polling. Before switching, run `pi remove <old-source>` in its original scope.
 
 Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenAI Codex (legacy)**. Without it, the status line stays hidden.
 
@@ -36,7 +36,7 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
 
 **Before redeeming or changing speed:**
-- **Redeeming** asks for confirmation with **Cancel as the default** because it spends the reset permanently. It restores quota immediately without delaying the original weekly reset time (`Week` countdown reflects this). `nothing_to_reset` means your quota is not limited and nothing was spent. Banked resets expire 30 days after grant.
+- **Local `/codex reset`** asks for confirmation with **Cancel as the default** because it spends the reset permanently. It restores quota immediately without delaying the original weekly reset time (`Week` countdown reflects this). `nothing_to_reset` means your quota is not limited and nothing was spent. Banked resets expire 30 days after grant.
 - **Fast and Ultrafast** may consume more credits or increase API charges. Access depends on your plan or workspace. Changes apply to subsequent requests, not those already in progress. The animated label reads `Codex` for Fast and `Codex✦` for Ultrafast. On unsupported or unknown models it uses Standard without changing your preference. Switching back restores your saved speed.
 
 ## Read-only queries and integrations
@@ -50,9 +50,9 @@ When Codemode is active at startup, only a short `codex` namespace is listed. It
 | How much Codex quota or API credit is left? | `codex_status` · `quota` or `credits` | `codex.quota` / `codex.credits` |
 | Is Fast on? | `codex_status` · `speed` | `codex.fast` shows status before selection |
 | Enable Fast / turn Fast off | `codex_fast` · `Fast` / `Standard` | `codex.fast` |
-| Use a reset card | `codex_reset` starts the owner interaction | `codex.reset` |
+| Use a reset card | `codex_reset` lists resets or spends one by `card` reference | `codex.reset` |
 
-Standard and Fast set an explicit target without extra confirmation; repeated requests do not toggle. Ultrafast still requires human confirmation. The result distinguishes saved speed from the tier applied to requests for the current model. It does not verify provider billing. A reset always needs a human choice and confirmation in the original UI. A managed model session needs a matching authorized action through its host, never the worker's local login. Chrome consent, connection management and table imports remain local setup, not exported actions.
+Standard and Fast set an explicit target without extra confirmation; repeated requests do not toggle. Ultrafast still requires human confirmation. The result distinguishes saved speed from the tier applied to requests for the current model. It does not verify provider billing. **`codex_reset({})` only lists cards. `codex_reset({card: reference})` immediately spends that card.** The model decides whether and how to ask first. The local `/codex reset` command still requires manual selection and confirmation, defaulting to Cancel. A managed model session needs a matching authorized action through its host, never the worker's local login. Chrome consent, connection management and table imports remain local setup, not exported actions.
 
 Other local extensions can also read via the Pi event bus:
 
@@ -62,7 +62,7 @@ pi.events.emit("pi:command:v1", { name: "codex.quota", offer: fn => offers.push(
 if (offers.length === 1) console.log(await offers[0]({}));
 ```
 
-`codex.fast` reads the host model with `flow.model()` and uses `flow.select()` for the menu. `codex.credits` returns the balance alone. To pin either query, pass `{ account }` using the 16-character fingerprint shown by local `/codex`. The separate **interactive** action `codex.reset` requires this binding and a trusted adapter implementing `signal`, `check()`, `select(title, options)` and `confirm(title, details)` for the actual owner. See the [configuration example](https://github.com/norepfy/pi-buff#example-check-codex-in-lark-without-a-model). These are trusted in-process callbacks, not a remote or model API. Never replace a human decision with a model response.
+`codex.fast` reads the host model with `flow.model()`. `codex.credits` returns the balance alone. Queries can be pinned with `account` (the 16-character fingerprint shown by local `/codex`). `codex.reset` requires the owner’s binding. A fixed interactive command can supply `select` and `confirm`. For programmatic use pass `input: "list"` or a specific reference. References identify an account, card and expiry, not permission. Recheck access with `check()` and honor cancellation.
 
 The local menu remains available. Both paths recheck the chosen card and account and read limits and inventory again after submission. Private per-card attempt markers in `codex/redemptions/` prevent replay across restarts. A lost response or conflicting reading is not success. Check the account first; a card with an unresolved attempt stays blocked.
 

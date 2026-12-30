@@ -1,15 +1,14 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { speeds, type Speed } from "./speed.ts";
+import { speeds } from "./speed.ts";
 
-type Topic = "quota" | "credits" | "speed";
-type Operation = Topic | Speed | "reset";
+type Action = "codex.quota" | "codex.credits" | "codex.fast" | "codex.reset";
 interface Entrance {
 	ctx: ExtensionContext;
 	current(): { command?(name: string, input?: string, signal?: AbortSignal): Promise<string> };
 }
 
-export function modelTools(pi: ExtensionAPI, local: (op: Operation, ctx: ExtensionContext, signal?: AbortSignal) => Promise<string>) {
+export function modelTools(pi: ExtensionAPI, local: (name: Action, input: string | undefined, ctx: ExtensionContext, signal?: AbortSignal) => Promise<string>) {
 	const managed = process.env.PI_SESSION_ENTRY === "managed";
 	const entries = new WeakMap<ExtensionContext["sessionManager"], Entrance>();
 	if (managed) pi.events.on("pi:session-entry", value => {
@@ -17,17 +16,15 @@ export function modelTools(pi: ExtensionAPI, local: (op: Operation, ctx: Extensi
 		if (entry?.ctx?.sessionManager && typeof entry.current === "function") entries.set(entry.ctx.sessionManager, entry);
 	});
 
-	async function invoke(op: Operation, ctx: ExtensionContext, signal?: AbortSignal) {
-		signal?.throwIfAborted();
-		if (!managed) return local(op, ctx, signal);
-		// Never fall back to the worker's local credentials, UI or settings.
+	// Resolve the session authority before dispatch; never fall back to worker credentials.
+	const invoke: typeof local = !managed ? local : (name, input, ctx, signal) => {
 		const origin = entries.get(ctx.sessionManager)?.current();
 		if (!origin?.command) throw Error("No active command provider for this session.");
-		if (op === "quota" || op === "credits" || op === "reset") return origin.command("codex." + op, undefined, signal);
-		return origin.command("codex.fast", op, signal);
-	}
-	async function run(op: Operation, ctx: ExtensionContext, signal?: AbortSignal) {
-		const text = await invoke(op, ctx, signal);
+		return origin.command(name, input, signal);
+	};
+	async function run(name: Action, input: string | undefined, ctx: ExtensionContext, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		const text = await invoke(name, input, ctx, signal);
 		return { content: [{ type: "text" as const, text }], details: {} };
 	}
 	const topics = ["quota", "credits", "speed"] as const;
@@ -41,7 +38,7 @@ export function modelTools(pi: ExtensionAPI, local: (op: Operation, ctx: Extensi
 			parameters: Type.Object({ topic: Type.Union(topics.map(t => Type.Literal(t))) }),
 			execute(_id, { topic }, signal, _update, ctx) {
 				if (!topics.includes(topic)) throw Error("Invalid Codex topic.");
-				return run(topic, ctx, signal);
+				return topic === "speed" ? run("codex.fast", topic, ctx, signal) : run(`codex.${topic}`, undefined, ctx, signal);
 			},
 		});
 		pi.registerTool({
@@ -50,14 +47,14 @@ export function modelTools(pi: ExtensionAPI, local: (op: Operation, ctx: Extensi
 			parameters: Type.Object({ speed: Type.Union(speeds.map(s => Type.Literal(s))) }),
 			execute(_id, { speed }, signal, _update, ctx) {
 				if (!speeds.includes(speed)) throw Error("Invalid Codex speed.");
-				return run(speed, ctx, signal);
+				return run("codex.fast", speed, ctx, signal);
 			},
 		});
 		pi.registerTool({
-			...discovery, name: "codex_reset", label: "Request a Codex reset",
-			description: "Start Codex reset card selection and owner confirmation.",
-			parameters: Type.Object({}, { additionalProperties: false }),
-			execute: (_id, _args, signal, _update, ctx) => run("reset", ctx, signal),
+			...discovery, name: "codex_reset", label: "Codex reset cards",
+			description: "Omit card to list available Codex resets. Supplying an exact card reference immediately spends that one card to reset rate limits.",
+			parameters: Type.Object({ card: Type.Optional(Type.String({ pattern: "^[a-f0-9]{16}$" })) }, { additionalProperties: false }),
+			execute: (_id, { card }, signal, _update, ctx) => run("codex.reset", card ?? "list", ctx, signal),
 		});
 	};
 }
