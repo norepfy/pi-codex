@@ -15,12 +15,12 @@ import { once } from "node:events";
 import { mkdir, readFile, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { browserWarning, connectCredits, creditConnection, creditIdentity, disconnectCredits, refreshCredits } from "./chrome.ts";
-import { linkedBenefit, parseGrants, saveCredits, verifiedSpent } from "./credits.ts";
+import { linkedBenefit, verifiedSpent } from "./credits.ts";
 import { apiSegment, formatDuration, windows, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
 import { accountKey, agentDir, codexDir, sharedRefresh, watchFiles } from "./shared.ts";
-import { serviceTier, speeds, speedSettings, type Speed } from "./speed.ts";
+import { effectiveSpeed, serviceTier, speedChannel, speeds, speedSettings, supportsSpeed, type Speed } from "./speed.ts";
 
 const BACKEND = "https://chatgpt.com/backend-api";
 const WIDGET_KEY = "codex";
@@ -198,6 +198,22 @@ export default function (pi: ExtensionAPI) {
 	let closed = false;
 	const settings = speedSettings();
 	let speed: Speed = "Standard";
+	let lastFallbackNotice: string | undefined;
+	const notifyFallback = (ctx: ExtensionContext, model = ctx.model, nextSpeed = speed) => {
+		if (closed || !ctx.hasUI || !model || nextSpeed === "Standard") {
+			lastFallbackNotice = undefined;
+			return;
+		}
+		const effective = effectiveSpeed(nextSpeed, model);
+		if (effective === nextSpeed) {
+			lastFallbackNotice = undefined;
+			return;
+		}
+		const key = `${nextSpeed}:${model.provider}/${model.id}:${effective}`;
+		if (lastFallbackNotice === key) return;
+		lastFallbackNotice = key;
+		ctx.ui.notify(`${nextSpeed} unavailable for ${model.id}. Using ${effective}; saved speed unchanged.`, "info");
+	};
 	pi.on("before_provider_request", ({ payload }, { model }) => {
 		if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
 		const id = "model" in payload && typeof payload.model === "string" ? payload.model : model?.id;
@@ -252,7 +268,6 @@ export default function (pi: ExtensionAPI) {
 			timer?.unref?.();
 			// Keep idle countdowns current without fetching usage or duplicating the animation loop.
 			let tick: ReturnType<typeof setTimeout> | undefined;
-			// Never display a manual snapshot as an automatic reading.
 			const visible = { ...view };
 			if (!visible.apiCredits?.verified || visible.apiCredits.stale) visible.apiCredits = undefined;
 			// Keep the widget compact; the full cause belongs in the query and reset reports.
@@ -327,7 +342,8 @@ export default function (pi: ExtensionAPI) {
 		}
 		const checkedAt = Date.now();
 		let apiCredits: QuotaView["apiCredits"];
-		if (auth.accountId && usage.status === "fulfilled" && usage.value?.account_id === auth.accountId) {
+		if (auth.accountId && usage.status === "fulfilled" && usage.value?.account_id === auth.accountId
+			&& (trigger === "connect" || (await creditConnection()).id)) {
 			const signal = AbortSignal.any([deadline, AbortSignal.timeout(5_000)]);
 			const benefit = await linkedBenefit(auth.accountId, path => api(auth, path, { redirect: "error", signal }))
 				.catch(() => undefined);
@@ -384,7 +400,7 @@ export default function (pi: ExtensionAPI) {
 
 	const withoutDisconnectedBalance = (data: QuotaView, connected: string) => {
 		const account = data.usage?.account_id;
-		if (data.apiCredits?.verified && (!account || creditIdentity(account, data.apiCredits) !== connected)) {
+		if (data.apiCredits?.snapshot && (!data.apiCredits.verified || data.apiCredits.stale || !account || creditIdentity(account, data.apiCredits) !== connected)) {
 			return { ...data, apiCredits: undefined };
 		}
 		return data;
@@ -511,10 +527,17 @@ export default function (pi: ExtensionAPI) {
 			live.throwIfAborted();
 		};
 		const describe = (saved: Speed, model: ExtensionContext["model"]) => {
-			const current = serviceTier(saved, model) ? saved : "Standard";
-			return `Codex speed · ${model ? model.provider + "/" + model.id : "no verified model"} · current: ${current}; saved: ${saved}. ` +
-				"Applies to subsequent requests in all sessions sharing these settings. Unsupported models use Standard. " +
-				"Fast and Ultrafast may cost more and require plan access.";
+			const current = effectiveSpeed(saved, model);
+			const fallback = current !== saved ? ` (fallback from ${saved})` : "";
+			const channel = speedChannel(model);
+			const cost = channel === "codex"
+				? "Codex Fast: 2×–2.5× included usage (2× credits/PAYG; Business promo may differ); Ultrafast: 6×–8× included usage (3× promo or 6× credits/PAYG, depending on model/date)."
+				: channel === "api"
+					? "API Fast: ~1.67×–2.5× Standard by model (e.g. gpt-5.5 2.5×, gpt-4.1 1.75×, gpt-6.x 2×); Ultrafast: 3× promo or 6× Standard by model/date."
+					: "Fast and Ultrafast rates vary by channel, model and date.";
+			return `Codex speed · ${model ? model.provider + "/" + model.id : "no verified model"} · current: ${current}${fallback}; saved: ${saved}. ` +
+				"Applies to subsequent requests in all sessions sharing these settings. Unsupported models step down Ultrafast → Fast → Standard. " +
+				cost + " Plan/workspace access and actual billing are not verified.";
 		};
 		const model = await modelNow();
 		await settings.reload();
@@ -525,29 +548,26 @@ export default function (pi: ExtensionAPI) {
 		if (input === "speed") return status;
 		let choice = input;
 		if (choice === undefined) {
-			const options = [...speeds].filter(s => s !== saved)
-				.map(s => s === "Standard" || serviceTier(s, model) ? s : `${s} (unavailable)`);
-			options.unshift(!saved ? "Keep current settings" : saved === "Standard" || serviceTier(saved, model) ? saved : `${saved} (unavailable)`);
+			const effective = saved ? effectiveSpeed(saved, model) : undefined;
+			const downgraded = Boolean(saved && effective && effective !== saved);
+			const head = !saved ? "Keep current settings" : downgraded ? `${effective} (fallback; keep ${saved})` : effective!;
+			const options = [
+				head,
+				...(downgraded ? speeds : speeds.filter(s => s !== head)).map(s => supportsSpeed(s, model) ? s : `${s} (unavailable)`),
+			];
 			choice = flow ? options[await flow.select(status, options)] : await ctx.ui.select(status, options, { signal: live });
 			if (!choice || choice === options[0])
 				return "No changes made. " + await changeSpeed(ctx, "speed", flow, signal);
 		}
 		if (!saved && choice !== "Standard") return status;
 		const next = speeds.find(s => s === choice);
-		if (!next || (next !== "Standard" && !serviceTier(next, model)))
+		if (!next || !supportsSpeed(next, model))
 			return "Requested speed unavailable. No changes made. " + status;
-		if (next === "Ultrafast" && next !== saved) {
-			const title = "Enable Ultrafast for all sessions sharing these settings?";
-			if (flow) await flow.confirm(title, status);
-			else if (!ctx.hasUI || await ctx.ui.select(title + " It may cost more.", ["Cancel", "Confirm"],
-				{ signal: live, blockedKind: "permission" }) !== "Confirm")
-				return "Ultrafast requires explicit confirmation. No changes made.";
-		}
 		try {
 			if (next !== saved) {
 				await settings.save(next, async () => {
 					const current = await modelNow();
-					if (next !== "Standard" && !serviceTier(next, current)) throw Error("Model changed.");
+					if (!supportsSpeed(next, current)) throw Error("Model changed.");
 					await check();
 				});
 				flow?.committed?.();
@@ -742,6 +762,7 @@ export default function (pi: ExtensionAPI) {
 			if (closed || speed === next) return;
 			speed = next;
 			if (ctx.hasUI && hasLogin) render(ctx, true);
+			notifyFallback(ctx);
 		});
 		if (closed) return settings.close();
 		unwatch?.();
@@ -760,6 +781,7 @@ export default function (pi: ExtensionAPI) {
 		unwatch = () => { stopFiles(); stopAuth(); };
 		await settings.reload();
 		if (closed || !ctx.hasUI) return;
+		notifyFallback(ctx);
 		background(refresh(ctx));
 		stopTimers();
 		refreshTimer = setInterval(() => background(refresh(ctx, "timer")), REFRESH_MS);
@@ -769,9 +791,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("model_select", ({ model }, ctx) => {
 		if (closed || !ctx.hasUI || speed === "Standard") return;
 		render(ctx, hasLogin);
-		if (!serviceTier(speed, model)) {
-			ctx.ui.notify(`${speed} unavailable for ${model.id}. Using Standard; saved speed unchanged.`, "info");
-		}
+		notifyFallback(ctx, model);
 	});
 
 	pi.on("agent_end", async (_event, ctx) => {
@@ -790,7 +810,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("codex", {
-		description: "Codex plan: refresh limits, import API credits, redeem a reset, or choose a speed",
+		description: "Codex plan: refresh limits, check API credits, redeem a reset, or choose a speed",
 		getArgumentCompletions: (prefix: string) => {
 			const items = [
 				{ value: "credits", label: "credits", description: "Manage API credits" },
@@ -834,7 +854,7 @@ export default function (pi: ExtensionAPI) {
 				action = connection.id
 					? await ctx.ui.select(title, ["Check balance", "Disconnect Chrome"])
 					: await ctx.ui.select(title + " · Connect: recurring read-only checks of the linked org in a background tab",
-						["Cancel", "Connect Chrome", "Import table"]);
+						["Cancel", "Connect Chrome"]);
 				if (closed || !action || action === "Cancel") return;
 			} else if (command && command !== "reset") {
 				notify("Use /codex credits, /codex fast or /codex reset.", "info");
@@ -894,7 +914,7 @@ export default function (pi: ExtensionAPI) {
 			if (command !== "reset") {
 				const chrome = !command && (await creditConnection()).id;
 				const report = () => {
-					const balance = view.apiCredits && (view.apiCredits.verified || action === "Import table")
+					const balance = view.apiCredits?.verified
 						? " " + apiSegment(view.apiCredits, Date.now()).plain : chrome ? " API balance unavailable." : "";
 					if (view.resets === undefined) {
 						notify((lookupFailure(view) || "Banked reset count unavailable.") + balance, "warning");
@@ -908,35 +928,6 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 				if (!await refreshLimits()) return;
-				if (action === "Import table") {
-					const account = view.usage?.account_id;
-					const benefit = view.apiCredits;
-					if (!ctx.hasUI || !account || !benefit || benefit.expiresAt <= Date.now()) {
-						notify("No verified linked API benefit in this session.", "warning");
-						return;
-					}
-					const url = "https://platform.openai.com/settings/organization/billing/credit-grants?with_org=" + benefit.org;
-					notify(url, "info");
-					const input = await ctx.ui.editor("Paste the linked organization's USD Credit Grants table with column headers (not an API key)");
-					if (closed || !input?.trim()) return;
-					const snapshot = parseGrants(input, benefit, Date.now());
-					if (!snapshot) {
-						notify("Could not verify the USD Credit Grants table. Copy the column headers and all grant rows.", "warning");
-						return;
-					}
-					try {
-						await saveCredits(account, benefit, snapshot, async () => {
-							const login = await readAuth();
-							const claim = accessAccountId(login.access);
-							if (closed || benefit.expiresAt <= Date.now() || (claim && claim !== account)
-								|| (login.accountId ?? claim) !== account) throw Error("The login or benefit changed.");
-						});
-					} catch {
-						notify("Could not save the API credit snapshot.", "error");
-						return;
-					}
-					if (!await refreshLimits(undefined, "mutation")) return;
-				}
 				report();
 				return;
 			}

@@ -1,7 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { accountKey, codexDir, writePrivate } from "./shared.ts";
-
 export interface ApiBenefit {
 	org: string;
 	expiresAt: number;
@@ -68,9 +64,6 @@ const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", 
 const dollars = /^(?:US)?\$(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/;
 const money = (text: string) => dollars.test(text) ? Number(text.replace(/[,.$A-Z]/g, "")) : NaN;
 const columns = ["received", "state", "balance", "expires"];
-const englishDay = "[A-Z][a-z]{2} \\d{1,2}, \\d{4}";
-const day = "(?:" + englishDay + "|\\d{4}-\\d{2}-\\d{2})";
-const flatRow = new RegExp("^(" + day + ")\\s+(.+?)\\s+(\\S+\\s*/\\s*\\S+)\\s+(.+)$");
 
 function columnOrder(header: unknown): number[] | undefined {
 	if (!Array.isArray(header) || header.length !== columns.length || !header.every(cell => typeof cell === "string")) return;
@@ -94,30 +87,10 @@ function calendarDay(text: string): number {
 /** Browser replies preserve table and cell boundaries. Never combine tables. */
 export function parseGrantTables(tables: unknown, benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
 	if (!Array.isArray(tables)) return;
-	const candidates = tables.filter(table => Array.isArray(table) && columnOrder(table[0]));
-	if (candidates.length !== 1) return;
-	const [header, ...rows] = candidates[0];
-	return parseRows(rows, columnOrder(header)!, benefit, now);
-}
-
-/** Manual import: favor pasted TSV, then accept the plain-text copy of the same table. */
-export function parseGrants(text: string, benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
-	if (text.length > 32000) return;
-	const lines = text.split(/\r?\n/);
-	const headers = lines.flatMap((line, i) => {
-		const tabbed = line.includes("\t");
-		const order = columnOrder(tabbed ? line.split("\t") : line.trim().split(/\s+/));
-		const canonical = order?.every((col, j) => col === j);
-		return order && (tabbed || canonical) ? [{ i, canonical, order }] : [];
-	});
-	if (headers.length !== 1) return;
-	const [{ i, canonical, order }] = headers;
-	const rows = lines.slice(i + 1).filter(line => line.trim() || line.includes("\t")).map(line => line.includes("\t")
-		? line.split("\t") : canonical ? flatRow.exec(line.trim())?.slice(1) : undefined);
-	return parseRows(rows, order, benefit, now);
-}
-
-function parseRows(rows: unknown[], order: number[], benefit: ApiBenefit, now: number): CreditSnapshot | undefined {
+	const matching = tables.filter(table => Array.isArray(table) && columnOrder(table[0]));
+	if (matching.length !== 1) return;
+	const [header, ...rows] = matching[0];
+	const order = columnOrder(header)!;
 	if (!rows.length || benefit.expiresAt <= now) return;
 	const grants: Grant[] = [];
 	const candidates: Grant[] = [];
@@ -162,33 +135,4 @@ function parseRows(rows: unknown[], order: number[], benefit: ApiBenefit, now: n
 	}
 	if (incomplete && !grants.length) return;
 	return { checkedAt: now, grants, incomplete: incomplete || undefined };
-}
-
-const file = () => join(codexDir(), "api-credits.json");
-export const creditKey = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org, benefit.expiresAt]));
-
-export async function readCredits(account: string, benefit: ApiBenefit): Promise<ApiCredits> {
-	try {
-		return decodeCredits(account, benefit, await readFile(file(), "utf8"));
-	} catch { return benefit; }
-}
-
-export function decodeCredits(account: string, benefit: ApiBenefit, json: string): ApiCredits {
-	try {
-		const saved = JSON.parse(json);
-		if (saved.manual === true && saved.key === creditKey(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
-			&& (saved.incomplete === undefined || saved.incomplete === true)
-			&& Array.isArray(saved.grants) && saved.grants.every((g: Grant) => Number.isSafeInteger(g.cents)
-				&& g.cents >= 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt))
-				&& (g.dateOnly === undefined || g.dateOnly === true)
-				&& Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents)) {
-			const stale = Date.now() - saved.checkedAt > 5 * 60_000;
-			return { ...benefit, stale, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt, incomplete: saved.incomplete } };
-		}
-	} catch { /* No matching import. */ }
-	return benefit;
-}
-
-export async function saveCredits(account: string, benefit: ApiBenefit, snapshot: CreditSnapshot, verify?: () => Promise<void>) {
-	await writePrivate(file(), JSON.stringify({ key: creditKey(account, benefit), manual: true, ...snapshot }), verify);
 }

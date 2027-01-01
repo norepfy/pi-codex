@@ -31,13 +31,16 @@ pi install git:github.com/norepfy/pi-codex
 | 命令 | 作用 |
 |---|---|
 | `/codex` | 强制刷新套餐额度、API 权益期限及关联组织余额（启用后） |
-| `/codex credits` | 查看余额、管理 Chrome 连接、取消查询或导入表格 |
-| `/codex fast` | 选择 Standard、Fast 或 Ultrafast。默认选中已保存的档位（初始为 Standard），同一配置目录下的会话实时同步，重启后保留 |
+| `/codex credits` | 查看余额、管理 Chrome 连接或取消查询 |
+| `/codex fast` | 直接切换 Standard、Fast 或 Ultrafast，无需二次确认。打开菜单默认选中当前实际生效档位（初始为 Standard），同一配置目录下的会话实时同步，重启后保留 |
 | `/codex reset` | 列出可用重置卡（最快过期的在前）并兑换一张 |
 
 **兑换或开启快速模式前请注意：**
 - **本机 `/codex reset`** 选卡后会二次确认，**默认选项是取消**，因为兑换会永久消耗该卡。兑换后额度立即恢复，但不会推迟原来的周重置时间（`Week` 倒计时会如实反映）。返回 `nothing_to_reset` 表示当前额度未受限，不会消耗重置卡。重置卡在发放 30 天后过期。
-- **Fast 和 Ultrafast** 可能消耗更多额度或产生更高 API 费用，实际权限取决于套餐或工作区。切档只影响后续请求，不中断正在进行的请求。Fast 显示渐变色 `Codex`，Ultrafast 显示渐变色 `Codex✦`。切到不支持所选档位或未知的模型时，临时使用 Standard，切回支持的模型后自动恢复。
+- **Fast 和 Ultrafast** 均可直接切换，无需二次确认，可能消耗更多额度或产生更高 API 费用。不同渠道的支持模型与费率不同：
+  - **OpenAI API（`openai` / `openai-responses`）：** Fast（原 Priority，2026-07-30 更名）约为 Standard 的 1.67×–2.5×（例如 `gpt-6.x` 为 2×、`gpt-5.5` 为 2.5×、`gpt-4.1` 为 1.75×、`gpt-4o` 为 1.70×、`gpt-4o-mini` 为 1.67×）。Ultrafast 支持 `gpt-6.2-astra`/`gpt-6.2-sol`（2027-02-28 太平洋时间前优惠价 3×，2027-03-01 起 6×）以及 `gpt-6-astra`/`gpt-6.1-sol`（6×）。
+  - **Codex（`openai-codex` / `openai-codex-responses`）：** Fast 仅列出 GPT-6.x 模型（包含额度 2×–2.5×，购置额度/PAYG 2×；Business 活动价可能不同，不含旧款 GPT-5.x/GPT-4.x）。Ultrafast 支持 `gpt-6.2-astra`/`gpt-6.2-sol`（包含额度 6×，优惠 3× 或标准 6× 购置额度/PAYG）以及 `gpt-6-astra`/`gpt-6.1-sol`（包含额度 8×，购置额度/PAYG 6×）。
+  - 实际可用性取决于渠道、套餐或工作区（例如 `gpt-6.3-astra` 仅支持 Fast 不支持 Ultrafast；Pro $200 的 Ultrafast 仅支持 Codex 中的 `gpt-6.2-sol`，Pro $500 及符合条件的 Enterprise/Edu 工作区支持 `gpt-6.2-astra` 和 `gpt-6.2-sol`）。本机无法核验账号权限或实际计费。切档只影响后续请求，不中断正在进行的请求。视觉上 Standard 保持普通 `Codex`，Fast 显示渐变色 `Codex`，Ultrafast 显示渐变色 `Codex✦`。模型不支持所选档位时，从偏好档位逐级向下选择最高可用档位（`Ultrafast → Fast → Standard`），明确提示回退（含启动或跨会话同步时，且不重复刷屏），不擅自升档，不改写偏好，切回支持的模型后自动恢复。打开 `/codex fast` 默认选中当前实际生效档位；回退期间首项为 `<生效档位> (fallback; keep <偏好档位>)`，直接回车或连续误按 Enter 不会改变偏好（包括并发更新时），而菜单中的纯 `<生效档位>` 选项支持显式将偏好保存为该回退档位。
 
 ## 只读查询与组合
 
@@ -49,10 +52,10 @@ pi install git:github.com/norepfy/pi-codex
 | --- | --- | --- |
 | 查额度或 API 余额 | `codex_status` · `quota` 或 `credits` | `codex.quota` / `codex.credits` |
 | Fast 开着吗？ | `codex_status` · `speed` | `codex.fast` 选择前显示状态 |
-| 开启 Fast / 关闭 Fast | `codex_fast` · `Fast` / `Standard` | `codex.fast` |
+| 开启 Fast / Ultrafast / 关闭加速 | `codex_fast` · `Standard` / `Fast` / `Ultrafast` | `codex.fast` |
 | 帮我用一张重置卡 | `codex_reset` 列出可用卡或按 `card` 引用直接兑换 | `codex.reset` |
 
-Standard 和 Fast 按目标直接设置，重复请求不反转，不追加确认。Ultrafast 仍须本人确认。结果区分已保存偏好和当前模型请求实际使用的档位，不保证上游计费结果。**`codex_reset({})` 只列卡，`codex_reset({card: 引用})` 直接消耗指定卡。** 是否先询问、如何交互由模型决定。本机 `/codex reset` 仍须手动选卡、明确确认，默认取消。受管会话中的模型必须通过宿主已授权的对应动作调用，不能回退使用工作会话本机凭据。Chrome 授权、连接管理和手工导入仍是本机设置，不对外提供。
+Standard、Fast、Ultrafast 三档均按目标直接设置，重复请求不反转，无需二次确认。结果区分已保存偏好和当前模型请求实际生效的档位（含 `Ultrafast → Fast → Standard` 回退），不保证上游计费结果或账号/工作区权限。**`codex_reset({})` 只列卡，`codex_reset({card: 引用})` 直接消耗指定卡。** 是否先询问、如何交互由模型决定。本机 `/codex reset` 仍须手动选卡、明确确认，默认取消。受管会话中的模型必须通过宿主已授权的对应动作调用，不能回退使用工作会话本机凭据。Chrome 授权和连接管理仍是本机设置，不对外提供。
 
 其他本机扩展可通过 Pi 事件总线查询：
 
@@ -68,7 +71,7 @@ if (offers.length === 1) console.log(await offers[0]({}));
 
 ## API Credits（可选）
 
-套餐额度、重置卡、速度设置和手动导入（`Import table`）均可独立使用。自动查余额需在同一 Pi 会话中启用一个兼容的读取扩展，例如最新版 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 并选中关联组织后，选择 `/codex credits` → `Connect Chrome`，即可授权在非活动标签页中定期只读查询当前账号与组织的余额。连接或手动查余额期间，再次打开 `/codex credits` 选择 `Cancel check`，只取消这次请求。选择 `Disconnect Chrome` 则在所有会话撤权，之前排队的连接请求也不会重新授权。
+套餐额度、重置卡和速度设置均可独立使用。查余额需在同一 Pi 会话中启用一个兼容的读取扩展，例如最新版 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 并选中关联组织后，选择 `/codex credits` → `Connect Chrome`，即可授权在非活动标签页中定期只读查询当前账号与组织的余额。连接或手动查余额期间，再次打开 `/codex credits` 选择 `Cancel check`，只取消这次请求。选择 `Disconnect Chrome` 则在所有会话撤权，之前排队的连接请求也不会重新授权。
 
 使用 Pi Browse 时，查完会关闭仍由它控制的临时页。如果你切到该页，Browse 会把它留给你，本次查询可另开一个后台页继续。你不用先关掉正在使用的页面。
 
@@ -78,7 +81,7 @@ Codex 每次查询前通过 `pi.events`（`openai:platform-grants:v2`）发现�
 
 当 Chrome 确认本期赠送额度已用完且组织余额为零时，额度栏会隐藏余额并暂停自动查询，进入新权益周期后恢复（Codex 重置不会触发查余额）。充值后可运行 `/codex` 或 `/codex credits` → `Check balance` 立即查询。
 
-设置、导入的余额和快照存放在 Pi agent 目录的 `codex/` 下。`credits-connection` 在连接时记录账号与组织的短摘要，断开后只保留一个随机撤权标记，不保存 Chrome 凭据。
+设置和快照存放在 Pi agent 目录的 `codex/` 下。`credits-connection` 在连接时记录账号与组织的短摘要，断开后只保留一个随机撤权标记，不保存 Chrome 凭据。
 
 <details>
 <summary>显示规则、轮询与接口</summary>

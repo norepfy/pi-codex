@@ -43,7 +43,7 @@ export function modelTools(pi: ExtensionAPI, local: (name: Action, input: string
 		});
 		pi.registerTool({
 			...discovery, name: "codex_fast", label: "Set Codex speed",
-			description: "Set the exact requested Codex speed across sessions; Standard turns Fast off. Never substitute a different tier. Ultrafast requires human confirmation.",
+			description: "Set the exact shared Codex speed without confirmation. Standard disables acceleration; higher tiers may cost more and require access. Never substitute.",
 			parameters: Type.Object({ speed: Type.Union(speeds.map(s => Type.Literal(s))) }),
 			execute(_id, { speed }, signal, _update, ctx) {
 				if (!speeds.includes(speed)) throw Error("Invalid Codex speed.");

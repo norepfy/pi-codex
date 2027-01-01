@@ -6,22 +6,54 @@ import { codexDir, writePrivate } from "./shared.ts";
 export const speeds = ["Standard", "Fast", "Ultrafast"] as const;
 export type Speed = typeof speeds[number];
 
-// https://developers.openai.com/api/docs/pricing — Fast and Ultrafast tables.
-// These are model capabilities, not a guarantee of account or workspace access.
+// Verified against public official docs (2026-12-31):
+// - https://developers.openai.com/api/docs/pricing (API Fast & Ultrafast tables)
+// - https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast#speed-multipliers (Codex speed multipliers)
+// - https://developers.openai.com/codex/speed/ (Codex speed options & plan/workspace notes)
+// - https://developers.openai.com/api/docs/guides/ultrafast-mode
+// - https://developers.openai.com/api/docs/guides/fast-mode
+// These are channel-specific model capabilities, not a guarantee of plan, workspace, or account access.
 const ultrafast = new Set(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"]);
-const fast = new Set([
-	...ultrafast, "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol",
+const codexFast = new Set([
+	...ultrafast, "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+]);
+const apiFast = new Set([
+	...codexFast,
 	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
 	"gpt-5.2", "gpt-5.1", "gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini",
 ]);
 
-export function serviceTier(speed: Speed, model: ExtensionContext["model"], id = model?.id) {
-	if (speed === "Standard" || !model || !id) return;
-	if (!(model.provider === "openai" && model.api === "openai-responses") &&
-		!(model.provider === "openai-codex" && model.api === "openai-codex-responses")) return;
+export type SpeedChannel = "api" | "codex";
+
+export function speedChannel(model: ExtensionContext["model"]): SpeedChannel | undefined {
+	if (!model) return;
+	if (model.provider === "openai" && model.api === "openai-responses") return "api";
+	if (model.provider === "openai-codex" && model.api === "openai-codex-responses") return "codex";
+}
+
+/** Highest supported speed at or below the saved preference: Ultrafast → Fast → Standard. */
+export function effectiveSpeed(speed: Speed, model: ExtensionContext["model"], id = model?.id): Speed {
+	const channel = speedChannel(model);
+	if (speed === "Standard" || !channel || !id) return "Standard";
 	const base = id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
-	if (speed === "Ultrafast") return ultrafast.has(base) ? "ultrafast" : undefined;
-	return fast.has(base) ? "priority" : undefined;
+	if (speed === "Ultrafast" && ultrafast.has(base)) return "Ultrafast";
+	return (channel === "codex" ? codexFast : apiFast).has(base) ? "Fast" : "Standard";
+}
+
+/** Whether the exact requested speed is directly supported for this model and provider/API. */
+export function supportsSpeed(speed: Speed, model: ExtensionContext["model"], id = model?.id): boolean {
+	return effectiveSpeed(speed, model, id) === speed;
+}
+
+/**
+ * Request `service_tier` for the effective speed.
+ * Priority was renamed Fast on July 30, 2026; OpenAI documents "priority" and "fast" as equivalent.
+ */
+export function serviceTier(speed: Speed, model: ExtensionContext["model"], id = model?.id): "ultrafast" | "priority" | undefined {
+	const effective = effectiveSpeed(speed, model, id);
+	if (effective === "Ultrafast") return "ultrafast";
+	if (effective === "Fast") return "priority";
+	return undefined;
 }
 
 async function readSpeed(file: string): Promise<Speed | undefined> {

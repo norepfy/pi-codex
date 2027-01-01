@@ -31,13 +31,16 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 | Command | Action |
 |---|---|
 | `/codex` | Force-refresh limits, API benefit expiry, and linked balance (when enabled) |
-| `/codex credits` | View balance, manage Chrome connection, cancel a check, or import a table |
-| `/codex fast` | Choose Standard, Fast or Ultrafast. The menu starts on your saved speed (initially Standard). Changes persist and sync across sessions sharing the same Pi settings. |
+| `/codex credits` | View balance, manage the Chrome connection or cancel a check |
+| `/codex fast` | Choose Standard, Fast or Ultrafast directly without confirmation. The menu starts on the current effective tier (initially Standard). Changes persist and sync across sessions sharing the same Pi settings. |
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
 
 **Before redeeming or changing speed:**
 - **Local `/codex reset`** asks for confirmation with **Cancel as the default** because it spends the reset permanently. It restores quota immediately without delaying the original weekly reset time (`Week` countdown reflects this). `nothing_to_reset` means your quota is not limited and nothing was spent. Banked resets expire 30 days after grant.
-- **Fast and Ultrafast** may consume more credits or increase API charges. Access depends on your plan or workspace. Changes apply to subsequent requests, not those already in progress. The animated label reads `Codex` for Fast and `Codex✦` for Ultrafast. On unsupported or unknown models it uses Standard without changing your preference. Switching back restores your saved speed.
+- **Fast and Ultrafast** switch directly without secondary confirmation and may consume more credits or increase API charges. Rates and supported models differ by channel:
+  - **OpenAI API (`openai` / `openai-responses`):** Fast (formerly Priority, renamed July 30, 2026) is ~1.67×–2.5× Standard depending on model (e.g. `gpt-6.x` 2×, `gpt-5.5` 2.5×, `gpt-4.1` 1.75×, `gpt-4o` 1.70×, `gpt-4o-mini` 1.67×). Ultrafast supports `gpt-6.2-astra`/`gpt-6.2-sol` (3× promo through Feb 28, 2027 PT, 6× starting Mar 1, 2027) and `gpt-6-astra`/`gpt-6.1-sol` (6×).
+  - **Codex (`openai-codex` / `openai-codex-responses`):** Fast lists only GPT-6.x models (2×–2.5× included usage, 2× credits/PAYG; Business promo rates may differ — not legacy GPT-5.x/GPT-4.x models). Ultrafast supports `gpt-6.2-astra`/`gpt-6.2-sol` (6× included usage, 3× promo or 6× credits/PAYG) and `gpt-6-astra`/`gpt-6.1-sol` (8× included usage, 6× credits/PAYG).
+  - Access depends on your channel, plan, or workspace (for example, `gpt-6.3-astra` supports Fast but not Ultrafast; on Pro $200, Ultrafast is available only with `gpt-6.2-sol` in Codex, while Pro $500 and eligible Enterprise/Edu workspaces support `gpt-6.2-astra` and `gpt-6.2-sol`). Account entitlements and actual billing are not verified locally. Changes apply to subsequent requests, not those already in progress. The label stays plain `Codex` for Standard, animated gradient `Codex` for Fast, and animated gradient `Codex✦` for Ultrafast. On models that do not support the saved tier, pi-codex steps down to the highest supported tier at or below your preference (`Ultrafast → Fast → Standard`), reports the fallback without rewriting your preference or upgrading above it (including on startup or cross-session updates, without duplicate notices), and recovers automatically when switching back. Opening `/codex fast` selects the current effective tier; when downgraded, the first option is `<effective> (fallback; keep <saved>)` so Enter or repeated Enter never changes the saved preference (even during concurrent updates), while the plain `<effective>` option lets you explicitly save the fallback speed from the local menu.
 
 ## Read-only queries and integrations
 
@@ -49,10 +52,10 @@ When Codemode is active at startup, only a short `codex` namespace is listed. It
 | --- | --- | --- |
 | How much Codex quota or API credit is left? | `codex_status` · `quota` or `credits` | `codex.quota` / `codex.credits` |
 | Is Fast on? | `codex_status` · `speed` | `codex.fast` shows status before selection |
-| Enable Fast / turn Fast off | `codex_fast` · `Fast` / `Standard` | `codex.fast` |
+| Enable Fast / Ultrafast / turn off | `codex_fast` · `Standard` / `Fast` / `Ultrafast` | `codex.fast` |
 | Use a reset card | `codex_reset` lists resets or spends one by `card` reference | `codex.reset` |
 
-Standard and Fast set an explicit target without extra confirmation; repeated requests do not toggle. Ultrafast still requires human confirmation. The result distinguishes saved speed from the tier applied to requests for the current model. It does not verify provider billing. **`codex_reset({})` only lists cards. `codex_reset({card: reference})` immediately spends that card.** The model decides whether and how to ask first. The local `/codex reset` command still requires manual selection and confirmation, defaulting to Cancel. A managed model session needs a matching authorized action through its host, never the worker's local login. Chrome consent, connection management and table imports remain local setup, not exported actions.
+Standard, Fast, and Ultrafast all set an explicit target directly without extra confirmation; repeated requests do not toggle. The result distinguishes saved speed from the effective tier applied to requests for the current model (including `Ultrafast → Fast → Standard` fallback). It does not verify provider billing or account/workspace entitlements. **`codex_reset({})` only lists cards. `codex_reset({card: reference})` immediately spends that card.** The model decides whether and how to ask first. The local `/codex reset` command still requires manual selection and confirmation, defaulting to Cancel. A managed model session needs a matching authorized action through its host, never the worker's local login. Chrome consent and connection management remain local setup, not exported actions.
 
 Other local extensions can also read via the Pi event bus:
 
@@ -68,7 +71,7 @@ The local menu remains available. Both paths recheck the chosen card and account
 
 ## API credits (optional)
 
-Quota, resets, speed settings and manual `Import table` work on their own. For automatic checks, load one compatible reader such as an up-to-date [pi-browse](https://github.com/norepfy/pi-browse) in the same Pi session. Sign in to OpenAI Platform in Chrome, select the linked organization and choose `/codex credits` → `Connect Chrome`. This allows recurring read-only checks in an inactive tab for this login and organization. During a connection or balance check, reopen `/codex credits` and select `Cancel check` to cancel just that request. `Disconnect Chrome` revokes access across sessions. A connection request queued before you disconnected cannot restore access.
+Quota, resets and speed settings work on their own. For balance checks, load one compatible reader such as an up-to-date [pi-browse](https://github.com/norepfy/pi-browse) in the same Pi session. Sign in to OpenAI Platform in Chrome, select the linked organization and choose `/codex credits` → `Connect Chrome`. This allows recurring read-only checks in an inactive tab for this login and organization. During a connection or balance check, reopen `/codex credits` and select `Cancel check` to cancel just that request. `Disconnect Chrome` revokes access across sessions. A connection request queued before you disconnected cannot restore access.
 
 Pi Browse closes its temporary tab after each check unless it is no longer safe to do so. If you switch to the tab, it stays yours. The check can continue once in a new background tab without waiting for you to close yours.
 
@@ -78,7 +81,7 @@ A grant with an unknown state or an inconsistent amount or expiry is excluded, a
 
 Once Chrome confirms the current grant is spent and the organization has zero balance, the bar hides it and pauses automatic checks until a new benefit period (a Codex reset does not trigger a re-check). After a top-up, run `/codex` or `/codex credits` → `Check balance`.
 
-Settings, imported credits, and snapshots live in `codex/` under the Pi agent directory. `credits-connection` holds a short account and organization fingerprint when connected, or a random revocation marker after disconnection. It never contains Chrome credentials.
+Settings and snapshots live in `codex/` under the Pi agent directory. `credits-connection` holds a short account and organization fingerprint when connected, or a random revocation marker after disconnection. It never contains Chrome credentials.
 
 <details>
 <summary>Display rules, polling, and endpoints</summary>

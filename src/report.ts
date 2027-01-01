@@ -7,14 +7,13 @@ const percent = (n: number) => Number(n.toFixed(3)) + "%";
 export function creditReport(view: QuotaView, now = Date.now()) {
 	const data = view.apiCredits;
 	const title = "Linked organization · OpenAI API Credits (USD)";
-	if (!data?.snapshot || data.stale || data.expiresAt <= now)
+	if (!data?.verified || !data.snapshot || data.stale || data.expiresAt <= now)
 		return title + ": unknown (no current verified reading).";
-	const source = data.verified ? "OpenAI Credit Grants" : "manually imported Credit Grants";
 	const { total, uncertain, next, expiring } = creditTotals(data, now);
 	const amount = uncertain ? "total unknown; verified minimum " + usd(total) : usd(total);
 	const expiry = expiring ? "; next known expiry " + usd(expiring) + " at " + time(next) : "";
 	return title + ": " + amount + expiry + "; benefit ends " + time(data.expiresAt)
-		+ ". Source: " + source + " at " + time(data.snapshot.checkedAt) + ".";
+		+ ". Source: OpenAI Credit Grants at " + time(data.snapshot.checkedAt) + ".";
 }
 
 export function quotaReport(view: QuotaView, label: string, now = Date.now()) {

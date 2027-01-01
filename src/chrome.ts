@@ -2,7 +2,7 @@ import type { EventBus } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type ApiBenefit, type ApiCredits, parseGrantTables, readCredits, verifiedSpent } from "./credits.ts";
+import { type ApiBenefit, type ApiCredits, parseGrantTables, verifiedSpent } from "./credits.ts";
 import { accountKey, codexDir, writePrivate } from "./shared.ts";
 
 const marker = () => join(codexDir(), "credits-connection");
@@ -75,7 +75,7 @@ export async function disconnectCredits() {
 
 export async function refreshCredits(access: Access, account: string, benefit: ApiBenefit, previous?: ApiCredits): Promise<ApiCredits> {
 	const { id, revision } = await creditConnection();
-	if (!id || id !== creditIdentity(account, benefit) || benefit.expiresAt <= Date.now()) return readCredits(account, benefit);
+	if (!id || id !== creditIdentity(account, benefit) || benefit.expiresAt <= Date.now()) return benefit;
 	// Only automatic checks pass a previous reading from the same account's shared snapshot.
 	if (previous?.org === benefit.org && previous.expiresAt === benefit.expiresAt
 		&& previous.periodCents === benefit.periodCents && verifiedSpent(previous)) return previous;
